@@ -123,10 +123,12 @@ class RejectsWhatTimestreamRejects(unittest.TestCase):
             with self.subTest(name):
                 self.bad(fn)
 
-    def test_own_uid_in_me_is_allowed_like_timestream(self):
+    def test_any_uid_in_me_is_refused(self):
+        # stricter than Timestream (which allows your own): this tool never sends a player ID at all
         d = sample.make()
         d["me"]["uid"] = "1"
-        contract.validate(d)
+        with self.assertRaises(contract.ContractError):
+            contract.validate(d)
 
     def test_negative_rank_delta_allowed(self):
         d = sample.make()
@@ -196,7 +198,7 @@ class ManualImportAdapter(unittest.TestCase):
             (imp / "game1.json").write_text(json.dumps({"endedAt": ended, "mode": "Competitive", "result": "loss",
                                                         "heroId": "1036", "kills": 9, "healingReceived": 5000}))
             (imp / "broken.json").write_text("{nope")
-            with mock.patch("timestream_collector.cli.REGISTRY", {"manual_import": lambda: ManualImport(imp)}):
+            with mock.patch("timestream_collector.cli.REGISTRY", {"manual_import": lambda **_: ManualImport(imp)}):
                 code, out, err = run_cli("--once", "--inbox", str(box))
             self.assertEqual(code, 0, err)
             sent = list(box.glob("*.json"))

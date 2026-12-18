@@ -1,0 +1,18 @@
+{
+  "contract": {
+    "profile": "timestream-2.0.1",
+    "modes": ["18v18"],
+    "kinds": ["ocr"],
+    "grind_mode": "18v18",
+    "ocr_kind": "ocr"
+  },
+  "own_uid": "",
+  "local_cv": {
+    "my_name": "",
+    "default_hero": null,
+    "window_title": "Marvel Rivals",
+    "interval_sec": 2,
+    "clear_frames": 3,
+    "cooldown_sec": 20
+  }
+}

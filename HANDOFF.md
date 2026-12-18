@@ -3,34 +3,39 @@
 ## START HERE
 
 **Goal:** a separate tool that feeds Timestream through its `match-ingest.v1` inbox
-(`%AppData%\Timestream\inbox\`), with no coupling to Timestream's code, repo or release.
+(`%AppData%\Timestream\inbox\`), with no coupling to Timestream's code, repo or release zip.
 
-**Status (2026-12-18):** v0.1.0 skeleton. CLI (`--sample`, `--once`, `--watch`, `--status`,
-`--validate`), contract checks, atomic inbox writer, `manual_import` adapter working; `local_cv` and
-`external_adapter` are empty placeholders. 20 stdlib unit tests pass.
+**Status (2026-12-18):** v0.2.0. `local_cv` screen reader built (window capture with mss, Windows OCR,
+scoreboard parser, state machine, drafts), compat profiles for 18v18 / ocr, duplicate ledger, own-player ID
+check. 51 stdlib tests pass under the system Python and `.venv`. Not yet tried on a real scoreboard.
 
 **What worked:**
-- Contract checks in `contract.py` mirror Timestream's `ExternalIngestSource.Validate` and are a bit stricter
-  (whole numbers, role/accuracy/replayId/abilities/lobby row shapes, 160-char notes).
-- Cross-check: a scratch copy of Timestream's validator class loaded with PowerShell `Add-Type` accepted
-  two `--sample` files (7 events, 2 lobby rows) and rejected a negative-kills file and a lobby-UID file
-  with the same reasons this tool gives.
+- Windows OCR from Python (winrt packages) works on this PC; saved screenshots decode with Windows' own decoder.
+- Parser reads the synthetic scoreboard fixtures the same way at 720p, 1080p, 1440p ultrawide, 125/150/200% scaling.
+- Timestream's validator code (copied to scratch, loaded in memory with `Add-Type`, then deleted) accepted the
+  sample, the quick play, competitive and 18v18 OCR files, and the native `mode 18v18` / `kind ocr` form.
 
 **What failed and why:**
-- Running a freshly compiled `.exe` from the temp folder is blocked on this PC ("Access is denied"), so the
-  C# cross-check uses `Add-Type` instead.
-- End-to-end with the real app not done yet: `external_ingest` is off in Timestream's `config.json`, and
-  this project never edits Timestream.
+- A compiled `.exe` in Temp was flagged by antivirus and blocked; validator cross-checks use `Add-Type` only now.
+- No real scoreboard has been read yet (game not running during the build): column positions, hero text and
+  OCR slips on the real font are untested.
 
-**Files:** `collector.py`, `timestream_collector\{__init__,cli,contract,inbox,sample}.py`,
-`timestream_collector\adapters\{__init__,base,manual_import,local_cv,external_adapter}.py`,
-`tests\test_collector.py`, `imports\example.json.txt`, `README.md`, `.gitignore`.
+**Contract notes:** Timestream's `src/Ingest17.cs` (changed 10:59 on 2026-12-18) accepts `mode "18v18"` and
+`kind "ocr"`, and also treats `Other` + `modeName "18v18"` as 18v18. `docs/INGEST_CONTRACT.md` still lists only
+the 2.0.1 values. Default profile stays `timestream-2.0.1`; switch `contract.profile` to `confirmed` in
+`collector.json` once the running build is confirmed.
 
-**Next step:** user enables `"external_ingest": true`, restarts Timestream, runs `python collector.py --sample`,
-checks `--status` shows the file in `done\`.
+**Files:** `collector.py`, `collector.example.json`, `requirements-cv.txt`, `timestream_collector\{cli,config,compat,
+contract,inbox,ledger,sample}.py`, `timestream_collector\adapters\*.py`, `timestream_collector\local_cv\{parse,machine,
+ocr,capture}.py` + `game_names.json`, `tests\test_collector.py`, `tests\test_local_cv.py`, `tests\fixtures\*`.
 
-**Waiting on the user:** the end-to-end run above. Git: local repo on `master`, first commit 573efcc, no remote yet.
+**Next step:** user confirms the Timestream validator update is in the running build, then the live check:
+`python collector.py --sample` and `--status` (file in `done\`). Then one real match with `--watch`, or
+`--once --image` on a saved scoreboard screenshot, to tune the parser.
+
+**Waiting on the user:** confirmation of the Timestream build; `collector.json` with `my_name`.
 
 ## Log
 
-- 2026-12-18: project created; contract audit and tests added.
+- 2026-12-18: v0.2.0: local_cv engine, compat profiles, ledger, own-UID check, 51 tests.
+- 2026-12-18: v0.1.0 skeleton; contract audit and tests; git repo (local only).

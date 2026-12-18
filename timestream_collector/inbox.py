@@ -34,13 +34,16 @@ def prepare(inbox: Path | None) -> Path:
     return inbox
 
 
-def write(doc: dict, inbox: Path | None = None, tag: str = "match") -> Path:
+def write(doc: dict, inbox: Path | None = None, tag: str = "match", profile=None) -> Path:
     """Check the document, then publish it to the inbox in one rename. Returns the final path.
 
     Contract errors are raised before anything touches the disk. If the write or rename fails,
     the .tmp file is removed, so the inbox never holds a half-written file.
     """
-    contract.validate(doc)
+    from .compat import LEGACY, apply
+    prof = profile or LEGACY
+    doc = apply(doc, prof)
+    contract.validate(doc, modes=prof.modes, kinds=prof.kinds)
     data = contract.dumps(doc).encode("utf-8")
     inbox = prepare(inbox)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")

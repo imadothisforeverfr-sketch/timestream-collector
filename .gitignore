@@ -11,3 +11,6 @@ inbox/
 .venv/
 .vscode/
 .idea/
+# your settings (in-game name, own_uid) and the collector's own state
+collector.json
+state/

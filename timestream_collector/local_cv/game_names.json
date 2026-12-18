@@ -1,0 +1,302 @@
+{
+ "_about": "Hero IDs, names and roles, and map names, as the game shows them. A snapshot taken 2026-12-18; add new heroes and maps here by hand. Not read from Timestream at runtime.",
+ "heroes": [
+  {
+   "id": "1046",
+   "name": "Adam Warlock",
+   "role": "Strategist"
+  },
+  {
+   "id": "1056",
+   "name": "Angela",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1061",
+   "name": "Black Cat",
+   "role": "Duelist"
+  },
+  {
+   "id": "1026",
+   "name": "Black Panther",
+   "role": "Duelist"
+  },
+  {
+   "id": "1033",
+   "name": "Black Widow",
+   "role": "Duelist"
+  },
+  {
+   "id": "1044",
+   "name": "Blade",
+   "role": "Duelist"
+  },
+  {
+   "id": "1022",
+   "name": "Captain America",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1025",
+   "name": "Cloak & Dagger",
+   "role": "Strategist"
+  },
+  {
+   "id": "1063",
+   "name": "Cyclops",
+   "role": "Duelist"
+  },
+  {
+   "id": "1055",
+   "name": "Daredevil",
+   "role": "Duelist"
+  },
+  {
+   "id": "1057",
+   "name": "Deadpool",
+   "role": "Duelist"
+  },
+  {
+   "id": "1062",
+   "name": "Devil Dinosaur",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1018",
+   "name": "Doctor Strange",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1071",
+   "name": "Dracula",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1059",
+   "name": "Elsa Bloodstone",
+   "role": "Duelist"
+  },
+  {
+   "id": "1053",
+   "name": "Emma Frost",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1058",
+   "name": "Gambit",
+   "role": "Strategist"
+  },
+  {
+   "id": "1067",
+   "name": "Gorr the God Butcher",
+   "role": "Duelist"
+  },
+  {
+   "id": "1027",
+   "name": "Groot",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1021",
+   "name": "Hawkeye",
+   "role": "Duelist"
+  },
+  {
+   "id": "1024",
+   "name": "Hela",
+   "role": "Duelist"
+  },
+  {
+   "id": "1011",
+   "name": "Hulk",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1017",
+   "name": "Human Torch",
+   "role": "Duelist"
+  },
+  {
+   "id": "1050",
+   "name": "Invisible Woman",
+   "role": "Strategist"
+  },
+  {
+   "id": "1052",
+   "name": "Iron Fist",
+   "role": "Duelist"
+  },
+  {
+   "id": "1034",
+   "name": "Iron Man",
+   "role": "Duelist"
+  },
+  {
+   "id": "1047",
+   "name": "Jeff the Land Shark",
+   "role": "Strategist"
+  },
+  {
+   "id": "1064",
+   "name": "Jubilee",
+   "role": "Strategist"
+  },
+  {
+   "id": "1016",
+   "name": "Loki",
+   "role": "Strategist"
+  },
+  {
+   "id": "1031",
+   "name": "Luna Snow",
+   "role": "Strategist"
+  },
+  {
+   "id": "1029",
+   "name": "Magik",
+   "role": "Duelist"
+  },
+  {
+   "id": "1037",
+   "name": "Magneto",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1020",
+   "name": "Mantis",
+   "role": "Strategist"
+  },
+  {
+   "id": "1040",
+   "name": "Mister Fantastic",
+   "role": "Duelist"
+  },
+  {
+   "id": "1030",
+   "name": "Moon Knight",
+   "role": "Duelist"
+  },
+  {
+   "id": "1045",
+   "name": "Namor",
+   "role": "Duelist"
+  },
+  {
+   "id": "1068",
+   "name": "Nightcrawler",
+   "role": "Strategist"
+  },
+  {
+   "id": "1042",
+   "name": "Peni Parker",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1054",
+   "name": "Phoenix",
+   "role": "Duelist"
+  },
+  {
+   "id": "1048",
+   "name": "Psylocke",
+   "role": "Duelist"
+  },
+  {
+   "id": "1023",
+   "name": "Rocket Raccoon",
+   "role": "Strategist"
+  },
+  {
+   "id": "1065",
+   "name": "Rogue",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1038",
+   "name": "Scarlet Witch",
+   "role": "Duelist"
+  },
+  {
+   "id": "1036",
+   "name": "Spider-Man",
+   "role": "Duelist"
+  },
+  {
+   "id": "1032",
+   "name": "Squirrel Girl",
+   "role": "Duelist"
+  },
+  {
+   "id": "1043",
+   "name": "Star-Lord",
+   "role": "Duelist"
+  },
+  {
+   "id": "1015",
+   "name": "Storm",
+   "role": "Duelist"
+  },
+  {
+   "id": "1066",
+   "name": "The Hood",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1014",
+   "name": "The Punisher",
+   "role": "Duelist"
+  },
+  {
+   "id": "1051",
+   "name": "The Thing",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1039",
+   "name": "Thor",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1028",
+   "name": "Ultron",
+   "role": "Strategist"
+  },
+  {
+   "id": "1035",
+   "name": "Venom",
+   "role": "Vanguard"
+  },
+  {
+   "id": "1060",
+   "name": "White Fox",
+   "role": "Strategist"
+  },
+  {
+   "id": "1041",
+   "name": "Winter Soldier",
+   "role": "Duelist"
+  },
+  {
+   "id": "1049",
+   "name": "Wolverine",
+   "role": "Duelist"
+  }
+ ],
+ "maps": [
+  "Arakko",
+  "Birnin T'Challa",
+  "Celestial Husk",
+  "Central Park",
+  "God Quarry",
+  "Hall Of Djalia",
+  "Heart Of Heaven",
+  "Hell's Heaven",
+  "Krakoa",
+  "Midtown",
+  "Shin-Shibuya",
+  "Spider Islands",
+  "Symbiotic Surface",
+  "Thebes",
+  "Yggdrasill Path"
+ ]
+}

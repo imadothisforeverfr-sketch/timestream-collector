@@ -6,6 +6,7 @@ writes is never sent to inbox\\rejected. Nothing here imports or touches Timestr
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -21,15 +22,41 @@ EARLIEST = datetime(2024, 12, 1, tzinfo=timezone.utc)
 ME_INTS = ("kills", "deaths", "assists", "finalHits", "damageDealt", "damageTaken",
            "damageBlocked", "healingGiven", "healingReceived", "damageBoostReceived",
            "rankPointsDelta")
-# server-only: no screen or page Timestream may read shows these, so adapters leave them None
-SERVER_ONLY = ("healingReceived", "damageBoostReceived", "abilities")
+# server-only: no screen or page Timestream may read shows these, so adapters leave them None.
+# abilities = per-ability splits; killMatrix = who-killed-whom by hero (an extra field, ignored by v1 readers).
+SERVER_ONLY = ("healingReceived", "damageBoostReceived", "abilities", "killMatrix")
 UID_KEYS = ("uid", "playerid", "player_id")
 LOBBY_KEYS = ("team", "isMe", "name", "heroIds", "kills", "deaths", "assists",
               "damageDealt", "healingGiven", "damageBlocked")
+METHODS = ("ocr", "manual", "sample", "other")   # extra source.method: how the numbers were read
+POS_SPACES = ("picture", "minimap")
+# How 18v18 ("Lord farming") goes in. One place to change once Timestream's validator lists its own name for it.
+GRIND_MODE = "Other"
+GRIND_MODE_NAME = "18v18"
 
 
 class ContractError(ValueError):
     pass
+
+
+def normalize_mode(raw: Any) -> tuple[str, str | None]:
+    """Game mode text -> (contract mode, modeName).
+
+    Timestream 2.0.1's inbox only accepts Quick Play / Competitive / Other. 18v18 goes in as
+    "Other" (already outside streaks, Tilt Guard and sessions) with modeName "18v18", an extra
+    field v1 readers ignore and Timestream's own "mode says 18v18" rule can pick up later.
+    """
+    s = str(raw or "").strip()
+    u = re.sub(r"\s+", " ", s.upper())
+    if re.search(r"\b18\s*(V|VS|X)\.?\s*18\b", u):
+        return GRIND_MODE, GRIND_MODE_NAME
+    if s in MODES:
+        return s, None
+    if "COMPETITIVE" in u or "RANKED" in u:
+        return "Competitive", None
+    if "QUICK" in u:
+        return "Quick Play", None
+    return "Other", (s[:40] or None)
 
 
 def blank_me() -> dict[str, Any]:
@@ -38,24 +65,36 @@ def blank_me() -> dict[str, Any]:
         me[k] = None
     me["accuracy"] = None
     me["abilities"] = None
+    me["killMatrix"] = None
     return me
 
 
 def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, result: str,
           hero_ids: list[str], source_version: str | None = None, match: dict | None = None,
-          me: dict | None = None, lobby: list | None = None, events: list | None = None) -> dict:
-    """Assemble a match-ingest.v1 document. Unknown stats stay None. Lobby rows lose any UID."""
+          me: dict | None = None, lobby: list | None = None, events: list | None = None,
+          method: str | None = None, confidence: dict | None = None, needs_review: bool | None = None) -> dict:
+    """Assemble a match-ingest.v1 document. Unknown stats stay None. Lobby rows lose any UID.
+    `mode` may be any game mode text ("18v18", "Quick Match"...): normalize_mode() maps it."""
     if ended_at.tzinfo is None:
         ended_at = ended_at.astimezone()  # local offset, as the contract wants
+    cmode, mode_name = normalize_mode(mode)
     m = {"matchId": None, "replayId": None, "endedAt": ended_at.isoformat(timespec="seconds"),
-         "durationSec": None, "mode": mode, "map": None, "result": result, "score": None}
+         "durationSec": None, "mode": cmode, "map": None, "result": result, "score": None}
+    if mode_name:
+        m["modeName"] = mode_name
     m.update({k: v for k, v in (match or {}).items() if k not in ("endedAt", "mode", "result")})
     me_full = blank_me()
-    me_full.update(me or {})
+    me_full.update({k: v for k, v in (me or {}).items() if k.lower() not in UID_KEYS})
     me_full["heroIds"] = list(hero_ids)
     src: dict[str, Any] = {"name": source_name, "kind": source_kind}
     if source_version:
         src["version"] = source_version
+    if method:
+        src["method"] = method
+    if confidence:
+        src["confidence"] = confidence
+    if needs_review is not None:
+        src["needsReview"] = bool(needs_review)
     doc: dict[str, Any] = {"schema": SCHEMA, "source": src, "match": m, "me": me_full}
     if lobby:
         doc["lobby"] = [strip_ids(row) for row in lobby]
@@ -96,8 +135,9 @@ def _find_uid(o: Any, path: str = "", top: bool = True) -> str:
     return ""
 
 
-def validate(doc: Any, now: datetime | None = None) -> None:
-    """Raise ContractError with the same reason Timestream would put in .why.txt."""
+def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds: tuple = KINDS) -> None:
+    """Raise ContractError with the same reason Timestream would put in .why.txt.
+    `modes` / `kinds` widen only when compat.Profile says Timestream's validator accepts more."""
     now = now or datetime.now(timezone.utc)
     if not isinstance(doc, dict):
         raise ContractError("not a JSON object")
@@ -107,8 +147,17 @@ def validate(doc: Any, now: datetime | None = None) -> None:
     name = src.get("name") if isinstance(src.get("name"), str) else ""
     if not 1 <= len(name) <= 40:
         raise ContractError("source.name is missing (1-40 characters)")
-    if src.get("kind") not in KINDS:
-        raise ContractError("source.kind must be one of " + ", ".join(KINDS))
+    if src.get("kind") not in kinds:
+        raise ContractError("source.kind must be one of " + ", ".join(kinds))
+    if src.get("method") is not None and src["method"] not in METHODS:
+        raise ContractError("source.method must be one of " + ", ".join(METHODS))
+    conf = src.get("confidence")
+    if conf is not None:
+        if not isinstance(conf, dict):
+            raise ContractError("source.confidence must be an object")
+        for k, v in {**conf, **(conf.get("fields") or {})}.items():
+            if k not in ("fields", "frames") and v is not None and (not _num(v) or not 0 <= v <= 1):
+                raise ContractError(f"source.confidence.{k} must be 0..1")
     m = doc.get("match")
     if not isinstance(m, dict):
         raise ContractError("match is missing")
@@ -120,8 +169,11 @@ def validate(doc: Any, now: datetime | None = None) -> None:
         raise ContractError("match.endedAt needs a UTC offset")
     if ended > now + timedelta(minutes=10) or ended < EARLIEST:
         raise ContractError("match.endedAt is out of range")
-    if m.get("mode") not in MODES:
-        raise ContractError("match.mode must be Quick Play, Competitive or Other")
+    if m.get("mode") not in modes:
+        raise ContractError("match.mode must be one of " + ", ".join(modes))
+    mn = m.get("modeName")
+    if mn is not None and not (isinstance(mn, str) and 1 <= len(mn) <= 40):
+        raise ContractError("match.modeName must be 1-40 characters or null")
     if m.get("result") not in RESULTS:
         raise ContractError("match.result must be win, loss or draw")
     d = m.get("durationSec")
@@ -157,6 +209,12 @@ def validate(doc: Any, now: datetime | None = None) -> None:
     uid_at = _find_uid(doc)
     if uid_at:
         raise ContractError(f"{uid_at}: other players' IDs aren't accepted")
+    # stricter than Timestream (which allows your own uid in "me"): this tool never sends any player ID
+    for k, v in me.items():
+        if k.lower() in UID_KEYS and v not in (None, ""):
+            raise ContractError(f"me.{k}: this collector never sends player IDs")
+    if me.get("killMatrix") is not None and not isinstance(me["killMatrix"], (list, dict)):
+        raise ContractError("me.killMatrix must be a list, an object or null")
     lobby = doc.get("lobby")
     if lobby is not None and not isinstance(lobby, list):
         raise ContractError("lobby must be a list")
@@ -180,6 +238,12 @@ def validate(doc: Any, now: datetime | None = None) -> None:
             raise ContractError('each event needs "at" (seconds >= 0) and "type"')
         if e["type"] == "note" and len(str((e.get("data") or {}).get("text", ""))) > 160:
             raise ContractError("note events are at most 160 characters")
+        pos = e.get("pos")
+        if pos is not None:
+            if not isinstance(pos, dict) or not all(_num(pos.get(a)) and 0 <= pos[a] <= 1 for a in ("x", "y")):
+                raise ContractError("events[].pos needs numeric x and y between 0 and 1")
+            if pos.get("space") not in (None, "", *POS_SPACES):
+                raise ContractError('events[].pos.space must be "picture" or "minimap"')
     if len(dumps(doc).encode("utf-8")) > MAX_BYTES:
         raise ContractError("over 512 KB")
 

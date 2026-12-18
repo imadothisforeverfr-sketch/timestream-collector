@@ -10,7 +10,7 @@ import json
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from .. import __version__, contract
 
@@ -21,8 +21,9 @@ class ManualImport:
     name = "manual_import"
     source_kind = "manual"
 
-    def __init__(self, folder: Path | None = None):
+    def __init__(self, folder: Path | None = None, own_uid: str = ""):
         self.folder = Path(folder) if folder else ROOT / "imports"
+        self.own_uid = str(own_uid or "").strip()
         self._paths: dict[str, Path] = {}
 
     def poll(self) -> Iterable[tuple[str, dict]]:
@@ -32,25 +33,47 @@ class ManualImport:
             self._paths[tag] = p
             try:
                 raw = json.loads(p.read_text(encoding="utf-8-sig"))
-                yield tag, self.to_doc(raw)
+                yield tag, self.to_doc(raw, self.own_uid)
+            except contract.ContractError as ex:
+                self.failed(tag, str(ex))
             except (ValueError, KeyError, TypeError) as ex:
                 self.failed(tag, f"couldn't read it: {ex}")
 
     @staticmethod
-    def to_doc(raw: dict) -> dict:
-        if raw.get("schema") == contract.SCHEMA:  # already a full contract file: pass it through, minus lobby UIDs
+    def check_own_uid(me: Any, own_uid: str) -> None:
+        """A player ID in "me" must be yours (collector.json "own_uid"); it is then dropped, never sent."""
+        if not isinstance(me, dict):
+            return
+        for k, v in me.items():
+            if k.lower() in contract.UID_KEYS and v not in (None, ""):
+                if not own_uid:
+                    raise contract.ContractError(f"me.{k} is set but collector.json has no own_uid to check it against")
+                if str(v).strip() != own_uid:
+                    raise contract.ContractError(f"me.{k} isn't your player ID (a file about another account)")
+
+    @staticmethod
+    def to_doc(raw: dict, own_uid: str = "") -> dict:
+        ManualImport.check_own_uid(raw.get("me") if raw.get("schema") == contract.SCHEMA else raw, own_uid)
+        if raw.get("schema") == contract.SCHEMA:  # already a full contract file: pass it through, minus every player ID
             doc = dict(raw)
+            if isinstance(doc.get("me"), dict):
+                doc["me"] = {k: v for k, v in doc["me"].items() if k.lower() not in contract.UID_KEYS}
             if doc.get("lobby"):
                 doc["lobby"] = [contract.strip_ids(r) for r in doc["lobby"]]
+            m = doc.get("match")
+            if isinstance(m, dict) and m.get("mode") not in contract.MODES:  # e.g. "18v18" -> Other + modeName
+                mode, name = contract.normalize_mode(m.get("mode"))
+                doc["match"] = {**m, "mode": mode, **({"modeName": name} if name and not m.get("modeName") else {})}
             return doc
         me = {k: raw.get(k) for k in (*contract.ME_INTS, "role", "accuracy") if k in raw}
+        mode = raw["mode"]
         for k in contract.SERVER_ONLY:  # a hand-typed file can't know these
             me.pop(k, None)
         match = {k: raw.get(k) for k in ("matchId", "replayId", "durationSec", "map", "score") if k in raw}
         hero = raw["heroIds"] if isinstance(raw.get("heroIds"), list) else [str(raw["heroId"])]
         return contract.build(source_name="timestream-collector", source_version=__version__,
                               source_kind="manual", ended_at=datetime.fromisoformat(raw["endedAt"]),
-                              mode=raw["mode"], result=raw["result"], hero_ids=hero, match=match, me=me,
+                              mode=mode, result=raw["result"], hero_ids=hero, match=match, me=me,
                               events=raw.get("events"))
 
     def _move(self, tag: str, sub: str) -> Path | None:
