@@ -29,7 +29,7 @@
 **Next step:** user enables `"external_ingest": true`, restarts Timestream, runs `python collector.py --sample`,
 checks `--status` shows the file in `done\`.
 
-**Waiting on the user:** the end-to-end run above; whether to `git init` this folder.
+**Waiting on the user:** the end-to-end run above. Git: local repo on `master`, first commit 573efcc, no remote yet.
 
 ## Log
 
