@@ -28,7 +28,7 @@ SERVER_ONLY = ("healingReceived", "damageBoostReceived", "abilities", "killMatri
 UID_KEYS = ("uid", "playerid", "player_id")
 LOBBY_KEYS = ("team", "isMe", "name", "heroIds", "kills", "deaths", "assists",
               "damageDealt", "healingGiven", "damageBlocked")
-METHODS = ("ocr", "manual", "sample", "other")   # extra source.method: how the numbers were read
+METHODS = ("ocr", "api", "manual", "sample", "other")   # extra source.method: how the numbers were read
 POS_SPACES = ("picture", "minimap")
 # How 18v18 ("Lord farming") goes in. One place to change once Timestream's validator lists its own name for it.
 GRIND_MODE = "Other"

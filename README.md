@@ -4,8 +4,9 @@ A small, separate tool that hands finished matches to the Timestream desktop app
 JSON files in `%AppData%\Timestream\inbox\`. It shares nothing with Timestream except that file format
 (Timestream's `docs\INGEST_CONTRACT.md`): no shared code, not in Timestream's folder, repo or release zip.
 
-It can read your end-of-match scoreboard off the screen (`local_cv`), take hand-written match files
-(`manual_import`), and write a test file (`--sample`).
+It can fetch your own post-match history from MarvelRivalsAPI.com (`external_adapter`, off unless you turn it
+on), take hand-written match files (`manual_import`), read your end-of-match scoreboard off the screen
+(`local_cv`), and write a test file (`--sample`).
 
 ## Setup (first time)
 
@@ -36,8 +37,8 @@ It can read your end-of-match scoreboard off the screen (`local_cv`), take hand-
 | Command | What it does |
 |---|---|
 | `--sample` | one valid test file to the inbox |
-| `--watch` | run `local_cv` + `manual_import` every `interval_sec` until Ctrl+C |
-| `--once` | run the adapters once (default `manual_import`) |
+| `--watch` | run `external_adapter` (if on) → `manual_import` → `local_cv` every `interval_sec` until Ctrl+C |
+| `--once` | run the adapters once (default `external_adapter` (if on) + `manual_import`) |
 | `--once --image shot.png` | read one saved scoreboard screenshot instead of the screen |
 | `--status` | files waiting, in `done\`, in `rejected\`, `.tmp` leftovers, and the collector's own drafts / rejects |
 | `--validate FILE` | check a JSON file against the contract without sending it |
@@ -48,7 +49,7 @@ It can read your end-of-match scoreboard off the screen (`local_cv`), take hand-
 ## How screen reading works (`local_cv`)
 
 - Finds the game window by its title (like the taskbar does) and copies only that rectangle of the screen.
-  The game's process is never opened; no game files, memory, logs, hooks, Overwolf or web APIs.
+  The game's process is never opened; no game files, memory, logs, hooks or Overwolf.
 - Windows OCR reads the picture. It's the end-of-match scoreboard when **MEDALS** and **FINAL HITS** are both on
   screen. Columns come from the header (DAMAGE, HEALING, DAMAGE BLOCKED, FINAL HITS); if the header can't be
   read, the usual order is assumed and the file is flagged for review. The result comes from VICTORY / DEFEAT,
@@ -64,6 +65,46 @@ It can read your end-of-match scoreboard off the screen (`local_cv`), take hand-
 - Hero names and map names come from `timestream_collector\local_cv\game_names.json` (a snapshot; add new ones
   there). Heroes are portraits on the scoreboard, so if no hero name is written in your row set
   `local_cv.default_hero` to the hero ID you play most; it is flagged for review.
+
+## Your match history from MarvelRivalsAPI.com (`external_adapter`, opt-in)
+
+Off by default. It does nothing, and makes no network calls, until `collector.json` has all three:
+```json
+"own_uid": "<your player ID>",
+"external": { "enabled": true, "api_key": "<your key>" }
+```
+(the key can also come from the `TIMESTREAM_COLLECTOR_API_KEY` environment variable instead of the file).
+Keys come from your MarvelRivalsAPI.com dashboard. `collector.json` and `state\` stay on this PC (`.gitignore`).
+
+- One call: `GET https://marvelrivalsapi.com/api/v2/player/<own_uid>/match-history` with the `x-api-key`
+  header, and `season`, `page`, `limit`, `skip`, `game_mode`, `timestamp` from `collector.json` when set.
+  Always by your player ID, never by name, and never about anyone else.
+- **Your row only.** A match whose `match_player.player_uid` isn't `own_uid` goes to `state\rejected\` with a
+  `.why.txt`. MVP/SVP IDs and everything about other players are dropped; nothing about them is cached.
+- Files are `"kind": "other"`, `"method": "api"`. Not in the v2 reply, so `null`: replay ID, damage blocked,
+  final hits, healing received, damage boost, abilities. `game_mode_id` / `match_map_id` become names only if
+  you list them in `external.game_modes` / `external.maps` (the API docs don't publish the list); otherwise the
+  mode is `"Other"` + `"modeName": "game_mode <id>"`. `match_time_stamp` is read as the match start.
+- Polite by default: at most one call every `min_interval_sec` (120 s), replies cached `cache_ttl_sec` (300 s)
+  in `state\api-cache.json`, `429` waits until `X-RateLimit-Reset`, timeouts and server errors back off
+  30 s → 15 min, a refused key (401/403) stops calls until you restart. On first run it looks back
+  `backfill_hours` (6 h).
+- MarvelRivalsAPI.com is a third-party service, not NetEase; its docs say the game API it relies on "may be
+  subject to change at any time". Read its terms before you turn this on.
+- Never: scraping, live-match / ban-pick / enemy-roster lookups, other players' histories.
+
+### Which copy of a match is sent (`router`)
+
+Order: API → hand entry → screen read. One inbox file per match:
+- With the API on, a screen read waits up to `router.ocr_grace_sec` (240 s). If the API or a hand entry brings the
+  same match in that time, the screen read is dropped. It's sent at once if the API fails (timeout, 429, error,
+  bad key, 404), when the wait runs out (API miss), for modes in `router.ocr_direct_modes` (18v18), or when
+  the collector stops.
+- "Same match" = same `matchId` / `replayId`, or: end times within `router.match_window_sec` (15 min), same
+  result, same hero and same K/D/A wherever both copies know them.
+- A draft in `state\drafts\` that the API or a hand entry covers moves to `state\drafts\resolved\`.
+- Timestream keeps the first copy it gets. A screen read already sent isn't replaced by a later API copy
+  (that copy is skipped, not sent twice).
 
 ## Contract versions (`contract.profile`)
 
@@ -82,8 +123,8 @@ It can read your end-of-match scoreboard off the screen (`local_cv`), take hand-
 - `healingReceived`, `damageBoostReceived`, `abilities` and `killMatrix` are `null`; unknown stats are `null`, never `0`.
 - No player IDs leave this tool. A file in `imports\` with an ID in `me` is refused unless it equals
   `own_uid` in `collector.json`, and even then the ID is removed before sending.
-- The same match is never sent twice: `matchId` / `replayId`, and for screen reads a fingerprint of your stat
-  line for 3 hours (`state\sent.json`).
+- The same match is never sent twice, from any source: `matchId` / `replayId`, for screen reads a
+  fingerprint of your stat line for 3 hours, and across sources the match check above (`state\sent.json`).
 
 ## Checking a file reached Timestream
 
@@ -100,5 +141,6 @@ A good file moves to `inbox\done\` within a second or two; a bad one to `inbox\r
 ```powershell
 python -m unittest discover -s tests -v
 ```
-The scoreboard fixtures in `tests\fixtures\` are synthetic OCR word lists (made-up names, no IDs, no paths);
-`python tests\fixtures\make_fixtures.py` regenerates them.
+The scoreboard fixtures in `tests\fixtures\` are synthetic OCR word lists (made-up names, no IDs, no paths),
+and the `api_*` fixtures are synthetic v2 replies with made-up player IDs; `python tests\fixtures\make_fixtures.py`
+regenerates them. The API tests never touch the network.

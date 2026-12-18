@@ -63,7 +63,40 @@ FIXTURES = {
     "not_scoreboard": words(with_markers=False),
 }
 
+# ---- MarvelRivalsAPI v2 match-history replies (synthetic: made-up IDs, field names from the public docs)
+FIXTURE_UID = "100000001"      # a made-up player ID, never a real one
+OTHER_UID = "100000002"
+
+
+def api_match(*, end=1797500000, duration=761, uid=FIXTURE_UID, win=True, hero=1024, kda=(18, 4, 9),
+              damage=24512.0, heal=3210.0, taken=9100.0, match_uid="fx-match-0001", mode_id=1, map_id=1287):
+    """One match_history entry as the v2 docs show it; match_time_stamp is the start."""
+    k, d, a = kda
+    return {"match_map_id": map_id, "map_thumbnail": "/maps/fixture.png", "match_play_duration": duration,
+            "match_season": "fixture", "match_uid": match_uid, "match_winner_side": 0 if win else 1,
+            "mvp_uid": int(OTHER_UID), "svp_uid": int(OTHER_UID), "score_info": None,
+            "match_time_stamp": end - duration, "play_mode_id": 0, "game_mode_id": mode_id,
+            "match_player": {"assists": a, "kills": k, "deaths": d, "is_win": {"score": 0, "is_win": win},
+                             "disconnected": False, "player_uid": int(uid), "camp": 0, "score_info": None,
+                             "player_hero": {"hero_id": hero, "hero_name": "fixture", "hero_type": "fixture",
+                                             "kills": k, "deaths": d, "assists": a,
+                                             "play_time": {"raw": duration, "formatted": "fixture"},
+                                             "total_hero_damage": damage, "total_damage_taken": taken,
+                                             "total_hero_heal": heal, "hero_thumbnail": "/heroes/fixture.png"}}}
+
+
+def api_history(*matches):
+    return {"match_history": list(matches),
+            "pagination": {"page": 1, "limit": 20, "total_matches": len(matches), "total_pages": 1, "has_more": False}}
+
+
+API_FIXTURES = {
+    "api_match_history": api_history(api_match(), api_match(match_uid="fx-match-0002", end=1797490000, win=False,
+                                                            hero=1036, kda=(5, 9, 11), mode_id=2)),
+    "api_match_history_other_account": api_history(api_match(uid=OTHER_UID, match_uid="fx-match-0003")),
+}
+
 if __name__ == "__main__":
-    for name, data in FIXTURES.items():
+    for name, data in {**FIXTURES, **API_FIXTURES}.items():
         (HERE / f"{name}.json").write_text(json.dumps(data, indent=0), encoding="utf-8")
-    print(f"wrote {len(FIXTURES)} fixtures")
+    print(f"wrote {len(FIXTURES) + len(API_FIXTURES)} fixtures")

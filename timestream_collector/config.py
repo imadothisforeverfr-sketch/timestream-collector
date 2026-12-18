@@ -14,6 +14,14 @@ DEFAULTS: dict = {
     "own_uid": "",
     "local_cv": {"my_name": "", "default_hero": None, "window_title": "Marvel Rivals",
                  "interval_sec": 2.0, "clear_frames": 3, "cooldown_sec": 20.0},
+    # opt-in MarvelRivalsAPI.com lookups of YOUR post-match history (needs api_key + own_uid)
+    "external": {"enabled": False, "api_key": "", "base_url": "https://marvelrivalsapi.com",
+                 "season": None, "page": 1, "limit": 20, "skip": None, "game_mode": None, "timestamp": None,
+                 "timeout_sec": 10.0, "cache_ttl_sec": 300.0, "min_interval_sec": 120.0, "backfill_hours": 6.0,
+                 # game_mode_id / match_map_id -> names; the API docs don't list them, so unknown ids stay "Other"
+                 "game_modes": {}, "maps": {}},
+    # cascade: how long a screen read waits for the API / a hand entry of the same match before it is sent
+    "router": {"ocr_grace_sec": 240.0, "ocr_direct_modes": ["18v18"], "match_window_sec": 900.0},
 }
 
 

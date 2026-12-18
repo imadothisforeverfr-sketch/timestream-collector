@@ -10,41 +10,27 @@ from pathlib import Path
 from . import __version__, compat, config, contract, inbox, sample
 from .adapters import REGISTRY
 from .ledger import Ledger
+from .router import Router
 
 
 def make_adapters(names: list[str], cfg: dict, state: Path, image: Path | None = None) -> list:
     out = []
     for n in names:
+        if n not in REGISTRY:
+            continue
         if n == "manual_import":
             out.append(REGISTRY[n](own_uid=cfg.get("own_uid") or ""))
-        elif n == "local_cv":
-            out.append(REGISTRY[n](cfg, state_dir=state, image=image))
+        elif n in ("local_cv", "external_adapter"):
+            kw = {"image": image} if n == "local_cv" else {}
+            out.append(REGISTRY[n](cfg, state_dir=state, **kw))
         else:
             out.append(REGISTRY[n]())
     return out
 
 
 def run_adapters(adapters: list, box: Path | None, prof: compat.Profile, ledger: Ledger) -> int:
-    wrote = 0
-    for a in adapters:
-        for tag, doc in a.poll():
-            dup = ledger.seen(doc)
-            if dup:
-                why = f"already sent ({dup.split(':')[0]})"
-                (getattr(a, "skipped", None) or a.failed)(tag, why)
-                print(f"[{a.name}] {tag}: not sent, {why}", file=sys.stderr)
-                continue
-            try:
-                p = inbox.write(doc, box, tag, prof)
-            except contract.ContractError as ex:
-                a.failed(tag, str(ex))
-                print(f"[{a.name}] {tag}: not sent, {ex}", file=sys.stderr)
-                continue
-            ledger.add(doc)
-            a.committed(tag)
-            wrote += 1
-            print(f"[{a.name}] {tag} -> {p}")
-    return wrote
+    """One pass with nothing held back (kept for callers and tests that run adapters directly)."""
+    return Router(adapters, box, prof, ledger).run(final=True)
 
 
 def status(box: Path | None, state: Path) -> dict:
@@ -85,22 +71,32 @@ def main(argv: list[str] | None = None) -> int:
         elif a.status:
             print(json.dumps(status(a.inbox, state), indent=2))
         else:
-            names = a.adapter or (["local_cv", "manual_import"] if a.watch else ["manual_import"])
+            # external_adapter does nothing (no network) until external.enabled + api_key + own_uid are set
+            names = a.adapter or (["external_adapter", "manual_import", "local_cv"] if a.watch
+                                  else ["external_adapter", "manual_import"])
             if a.image and "local_cv" not in names:
                 names = ["local_cv", *names]
             adapters = make_adapters(names, cfg, state, a.image)
-            ledger = Ledger(state)
+            ledger = Ledger(state, float(cfg["router"]["match_window_sec"]))
+            router = Router(adapters, a.inbox, prof, ledger, cfg, state)
+            ext = router.ext
+            if ext is not None and not ext.enabled and "external_adapter" in (a.adapter or []):
+                print(f"[external_adapter] off: {ext.why_off()}", file=sys.stderr)
             if a.once:
-                print(f"{run_adapters(adapters, a.inbox, prof, ledger)} file(s) sent")
+                print(f"{router.run(final=True)} file(s) sent")
             else:
                 interval = a.interval if a.interval is not None else float(cfg["local_cv"]["interval_sec"])
-                print(f"watching with {', '.join(names)} every {interval:g}s (Ctrl+C to stop)")
+                active = [x.name for x in router.adapters if x.name != "external_adapter" or router.api_on]
+                print(f"watching with {', '.join(active)} every {interval:g}s (Ctrl+C to stop)")
                 n = 0
-                while a.max_polls is None or n < a.max_polls:
-                    run_adapters(adapters, a.inbox, prof, ledger)
-                    n += 1
-                    if a.max_polls is None or n < a.max_polls:
-                        time.sleep(interval)
+                try:
+                    while a.max_polls is None or n < a.max_polls:
+                        router.run()
+                        n += 1
+                        if a.max_polls is None or n < a.max_polls:
+                            time.sleep(interval)
+                finally:
+                    router.flush()   # held screen reads are sent, not lost
     except KeyboardInterrupt:
         return 0
     except ImportError as ex:

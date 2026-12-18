@@ -14,5 +14,26 @@
     "interval_sec": 2,
     "clear_frames": 3,
     "cooldown_sec": 20
+  },
+  "external": {
+    "enabled": false,
+    "api_key": "",
+    "season": null,
+    "page": 1,
+    "limit": 20,
+    "skip": null,
+    "game_mode": null,
+    "timestamp": null,
+    "timeout_sec": 10,
+    "cache_ttl_sec": 300,
+    "min_interval_sec": 120,
+    "backfill_hours": 6,
+    "game_modes": {},
+    "maps": {}
+  },
+  "router": {
+    "ocr_grace_sec": 240,
+    "ocr_direct_modes": ["18v18"],
+    "match_window_sec": 900
   }
 }

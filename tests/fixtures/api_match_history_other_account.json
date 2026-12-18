@@ -1,0 +1,54 @@
+{
+"match_history": [
+{
+"match_map_id": 1287,
+"map_thumbnail": "/maps/fixture.png",
+"match_play_duration": 761,
+"match_season": "fixture",
+"match_uid": "fx-match-0003",
+"match_winner_side": 0,
+"mvp_uid": 100000002,
+"svp_uid": 100000002,
+"score_info": null,
+"match_time_stamp": 1797499239,
+"play_mode_id": 0,
+"game_mode_id": 1,
+"match_player": {
+"assists": 9,
+"kills": 18,
+"deaths": 4,
+"is_win": {
+"score": 0,
+"is_win": true
+},
+"disconnected": false,
+"player_uid": 100000002,
+"camp": 0,
+"score_info": null,
+"player_hero": {
+"hero_id": 1024,
+"hero_name": "fixture",
+"hero_type": "fixture",
+"kills": 18,
+"deaths": 4,
+"assists": 9,
+"play_time": {
+"raw": 761,
+"formatted": "fixture"
+},
+"total_hero_damage": 24512.0,
+"total_damage_taken": 9100.0,
+"total_hero_heal": 3210.0,
+"hero_thumbnail": "/heroes/fixture.png"
+}
+}
+}
+],
+"pagination": {
+"page": 1,
+"limit": 20,
+"total_matches": 1,
+"total_pages": 1,
+"has_more": false
+}
+}

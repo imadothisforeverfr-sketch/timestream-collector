@@ -1,8 +1,11 @@
-"""What this collector already sent, so the same match is never sent twice.
+"""What this collector already sent, so the same match is never sent twice, from any source.
 
-Keys: the game's matchId and replayId (forever), and for screen reads a fingerprint of your stat line
-(hero, result, K/D/A, damage, healing, blocked) for 3 hours. Kept in state\\sent.json: no names, no IDs
-of anyone but the match.
+- Keys: the game's matchId and replayId (forever), and for screen reads a fingerprint of your stat line
+  (hero, result, K/D/A, damage, healing, blocked) for 3 hours.
+- Cross-source: every sent match is also kept as a short record (source, end time, hero, result, K/D/A,
+  needsReview) so an API, hand or screen copy of the SAME match is recognised even without a shared ID:
+  same result, end times within match_window_sec, and the same hero and K/D/A wherever both sides know them.
+Kept in state\\sent.json: no names, no player IDs.
 """
 from __future__ import annotations
 
@@ -10,9 +13,12 @@ import hashlib
 import json
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 SIG_TTL = 3 * 3600
+RECORD_TTL = 14 * 24 * 3600
+TRUST = {"api": 3, "manual": 2, "ocr": 1}
 
 
 def keys(doc: dict) -> list[tuple[str, bool]]:
@@ -30,13 +36,64 @@ def keys(doc: dict) -> list[tuple[str, bool]]:
     return out
 
 
+def source_of(doc: dict) -> str:
+    s = doc.get("source") or {}
+    if s.get("method") in TRUST:
+        return s["method"]
+    return "manual" if s.get("kind") == "manual" else "ocr" if s.get("kind") in ("screen-capture", "ocr") else "api" if s.get("method") == "api" else "manual"
+
+
+def record(doc: dict) -> dict:
+    """The short, ID-free summary used to recognise the same match from another source."""
+    m, me = doc.get("match") or {}, doc.get("me") or {}
+    try:
+        end = datetime.fromisoformat(m["endedAt"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        end = None
+    return {"source": source_of(doc), "needsReview": bool((doc.get("source") or {}).get("needsReview")),
+            "end": end, "hero": (me.get("heroIds") or [None])[0], "result": m.get("result"),
+            "kda": [me.get("kills"), me.get("deaths"), me.get("assists")],
+            "matchId": m.get("matchId"), "replayId": m.get("replayId")}
+
+
+def same_match(a: dict, b: dict, window: float = 900.0) -> bool:
+    if a.get("matchId") and a.get("matchId") == b.get("matchId"):
+        return True
+    if a.get("replayId") and a.get("replayId") == b.get("replayId"):
+        return True
+    if a.get("end") is None or b.get("end") is None or abs(a["end"] - b["end"]) > window:
+        return False
+    if a.get("result") and b.get("result") and a["result"] != b["result"]:
+        return False
+    if a.get("hero") and b.get("hero") and a["hero"] != b["hero"]:
+        return False
+    known = [(x, y) for x, y in zip(a.get("kda") or [], b.get("kda") or []) if x is not None and y is not None]
+    return bool(known) and all(x == y for x, y in known)   # at least one of K/D/A must agree
+
+
+def draft_record(d: dict) -> dict:
+    """A state\\drafts\\ file (imports format) as a record."""
+    try:
+        end = datetime.fromisoformat(d["endedAt"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        end = None
+    return {"source": "ocr", "needsReview": True, "end": end, "hero": d.get("heroId"), "result": d.get("result"),
+            "kda": [d.get("kills"), d.get("deaths"), d.get("assists")], "matchId": d.get("matchId"),
+            "replayId": d.get("replayId")}
+
+
 class Ledger:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, window: float = 900.0):
         self.path = Path(folder) / "sent.json"
+        self.window = window
         try:
-            self.data: dict[str, float] = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            self.data = {}
+            raw = {}
+        if raw and "keys" not in raw:      # v0.2.0 file: only keys
+            raw = {"keys": raw, "records": []}
+        self.data: dict[str, float] = raw.get("keys", {})
+        self.records: list[dict] = raw.get("records", [])
 
     def seen(self, doc: dict, now: float | None = None) -> str | None:
         now = now or time.time()
@@ -44,14 +101,22 @@ class Ledger:
             t = self.data.get(k)
             if t is not None and (forever or now - t < SIG_TTL):
                 return k
-        return None
+        rec = record(doc)
+        r = self.find(rec, other_than=rec["source"])   # same source is covered by the keys above
+        return f"same:{r['source']}" if r else None
+
+    def find(self, rec: dict, other_than: str | None = None) -> dict | None:
+        return next((r for r in reversed(self.records)
+                     if r.get("source") != other_than and same_match(rec, r, self.window)), None)
 
     def add(self, doc: dict, now: float | None = None) -> None:
         now = now or time.time()
         for k, _ in keys(doc):
             self.data[k] = now
+        self.records.append({**record(doc), "at": now})
         self.data = {k: t for k, t in self.data.items() if not k.startswith("sig:") or now - t < SIG_TTL}
+        self.records = [r for r in self.records if now - r.get("at", now) < RECORD_TTL]
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
+        tmp.write_text(json.dumps({"keys": self.data, "records": self.records}, indent=1), encoding="utf-8")
         os.replace(tmp, self.path)
