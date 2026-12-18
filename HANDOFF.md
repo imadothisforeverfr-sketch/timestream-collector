@@ -7,8 +7,8 @@
 user's own build and the public one; only `collector.json` (key, `own_uid`, `my_name`) and `state\` differ.
 
 **Status (2026-12-18):** v0.4.0, synced to the 2.0.2 additions in Timestream's `docs/INGEST_CONTRACT.md`
-("Collector sync checklist (2.0.2)", all 7 items). 102 tests pass (system Python and `.venv`). Not committed yet
-(the last commit is v0.3.1).
+("Collector sync checklist (2.0.2)", all 7 items). 102 tests pass (system Python and `.venv`). Committed as 2ffc034.
+
 - `contract.py`: top-level `proficiency` rows (`clean_proficiency()` keeps good rows and drops bad ones the same
   way Timestream skips them, never a rejection); `fight` events (`data.end >= at`, `result` win / loss);
   `kill_event()` / `death_event()` / `fight_event()` helpers (hero IDs only); known event types may carry only
@@ -59,7 +59,7 @@ visible) and one of a hero's proficiency screen; tune `live.DEFAULTS` against th
 pictures kept out of the repo), capture a few portraits, then one real match with `--watch` and
 `"live": {"enabled": true}`.
 
-**Waiting on the user:** those screenshots; `collector.json` `my_name`; commit go-ahead for v0.4.0; the earlier
+**Waiting on the user:** those screenshots; `collector.json` `my_name`; the earlier
 API items (key + `own_uid`, reading MarvelRivalsAPI.com's terms).
 
 **Files (v0.4.0):** `timestream_collector\contract.py`, `sample.py`, `config.py`, `__init__.py`,
@@ -77,7 +77,7 @@ API items (key + `own_uid`, reading MarvelRivalsAPI.com's terms).
 
 ## Parent Session Handoff
 
-- **Version:** Timestream-Collector v0.4.0 (uncommitted; last commit v0.3.1).
+- **Version:** Timestream-Collector v0.4.0 (commit 2ffc034).
 - **Tests:** 102 pass (76 before + 26 in `tests\test_live.py`), on system Python and `.venv`.
 - **Contract changes:** `proficiency[]` built and checked (bad rows dropped, never a rejection); `fight` events;
   `kill` / `death` events with `victimHeroId` / `killerHeroId` (hero IDs only, no other `data` keys allowed);
