@@ -137,7 +137,7 @@ class Api(Base):
             self.assertFalse({"uid", "playerId", "player_id", "player_uid", "mvp_uid"} & set(all_keys(doc)))
             for k in contract.SERVER_ONLY + ("damageBlocked", "finalHits"):   # not in v2: unknown, never 0
                 self.assertIsNone(doc["me"][k], k)
-            self.assertEqual((doc["source"]["kind"], doc["source"]["method"], doc["source"]["needsReview"]),
+            self.assertEqual((doc["source"]["kind"], doc["source"]["method"], doc["source"]["needs_review"]),
                              ("other", "api", False))
         m = first["match"]
         self.assertEqual((m["matchId"], m["mode"], m["result"], m["durationSec"]), ("fx-match-0002", "Competitive", "loss", 761))
@@ -295,6 +295,86 @@ class Cascade(Base):
         (self.state / "sent.json").write_text(json.dumps({"match:abc": 1.0}), encoding="utf-8")
         led = Ledger(self.state)
         self.assertEqual(led.seen({"match": {"matchId": "abc"}, "source": {}}), "match:abc")
+
+
+
+# --------------------------------------------------------------------------- confirmed contract (2026-12-18)
+class ConfirmedContract(Base):
+    CONFIRMED = compat.profile({"contract": {"profile": "confirmed"}})
+
+    def api_docs(self, prof):
+        silent(Router([self.ext(FakeHttp(api_history(recent())))], self.box, prof, Ledger(self.state),
+                      self.cfg(), self.state).run)
+        return self.sent()
+
+    def test_confirmed_enums_are_built_in(self):
+        self.assertEqual(contract.CONFIRMED_KINDS,
+                         ("screen-capture", "ocr", "manual", "replay-review", "external_adapter", "other"))
+        self.assertEqual(contract.CONFIRMED_MODES, ("Quick Play", "Competitive", "18v18", "Other"))
+        self.assertEqual(contract.RESULTS, ("win", "loss", "draw"))
+        p = self.CONFIRMED
+        self.assertEqual((p.grind_mode, p.ocr_kind, p.api_kind), ("18v18", "ocr", "external_adapter"))
+        example = json.loads((ROOT / "collector.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(compat.profile(example), p)
+        self.assertIs(compat.profile(config.load(self.root / "missing.json")), compat.LEGACY)   # no collector.json
+
+    def test_api_files_use_external_adapter_kind(self):
+        (doc,) = self.api_docs(self.CONFIRMED)
+        self.assertEqual(doc["source"]["kind"], "external_adapter")
+        contract.validate(doc, modes=self.CONFIRMED.modes, kinds=self.CONFIRMED.kinds)
+        for k in ("damageBlocked", "finalHits"):
+            self.assertIsNone(doc["me"][k])               # "Not captured locally" in Timestream, never 0
+        self.assertIsNone(doc["match"]["replayId"])
+
+    def test_api_files_on_a_2_0_1_inbox_stay_other(self):
+        (doc,) = self.api_docs(compat.LEGACY)
+        self.assertEqual((doc["source"]["kind"], doc["source"]["method"]), ("other", "api"))
+        contract.validate(doc)
+
+    def test_api_18v18_goes_in_natively(self):
+        ext = self.ext(FakeHttp(api_history(recent(mode_id=7))), game_modes={"7": "18v18"})
+        silent(Router([ext], self.box, self.CONFIRMED, Ledger(self.state), self.cfg(), self.state).run)
+        (doc,) = self.sent()
+        self.assertEqual((doc["match"]["mode"], doc["match"]["modeName"]), ("18v18", "18v18"))
+
+    def test_draw_is_a_result(self):
+        doc = json.loads(json.dumps(self.api_docs(self.CONFIRMED)[0]))
+        doc["match"]["result"] = "draw"
+        contract.validate(doc, modes=self.CONFIRMED.modes, kinds=self.CONFIRMED.kinds)
+
+    def test_confidence_is_a_number_and_needs_review_a_bool(self):
+        (doc,) = self.api_docs(self.CONFIRMED)
+        self.assertEqual((doc["source"]["confidence"], doc["source"]["needs_review"]), (0.95, False))
+        for bad in ({"confidence": 1.5}, {"confidence": {"overall": 0.9}}, {"needs_review": "yes"}):
+            with self.subTest(bad=bad), self.assertRaises(contract.ContractError):
+                contract.validate({**doc, "source": {**doc["source"], **bad}},
+                                  modes=self.CONFIRMED.modes, kinds=self.CONFIRMED.kinds)
+
+    def test_any_key_ending_in_uid_is_refused(self):
+        (doc,) = self.api_docs(self.CONFIRMED)
+        kw = {"modes": self.CONFIRMED.modes, "kinds": self.CONFIRMED.kinds}
+        for where, key in (("match", "mvp_uid"), ("match", "svp_uid"), ("match", "player_uid"),
+                           ("source", "playerId"), ("me", "player_uid"), ("me", "uid")):
+            with self.subTest(key=f"{where}.{key}"), self.assertRaises(contract.ContractError):
+                bad = json.loads(json.dumps(doc))
+                bad[where][key] = FIXTURE_UID
+                contract.validate(bad, **kw)
+        for key in ("player_uid", "mvp_uid", "playerId"):
+            self.assertTrue(contract.is_uid_key(key))
+        self.assertFalse(contract.is_uid_key("uidCount"))   # starts with uid, doesn't end with it
+
+    def test_player_uid_in_hand_files_follows_own_uid(self):
+        imp = self.root / "imports"
+        imp.mkdir()
+        hand = {"endedAt": "2026-12-17T20:00:00-05:00", "mode": "Quick Play", "result": "draw", "heroId": "1024"}
+        (imp / "mine.json").write_text(json.dumps({**hand, "player_uid": FIXTURE_UID}), encoding="utf-8")
+        (imp / "theirs.json").write_text(json.dumps({**hand, "player_uid": OTHER_UID, "kills": 3}), encoding="utf-8")
+        r = Router([ManualImport(imp, own_uid=FIXTURE_UID)], self.box, self.CONFIRMED, Ledger(self.state))
+        self.assertEqual(silent(r.run), 1)
+        (doc,) = self.sent()
+        self.assertEqual(doc["match"]["result"], "draw")
+        self.assertNotIn(FIXTURE_UID, json.dumps(doc))
+        self.assertIn("isn't your player ID", (imp / "failed" / "theirs.json.why.txt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

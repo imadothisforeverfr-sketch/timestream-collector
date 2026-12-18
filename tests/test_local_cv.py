@@ -213,8 +213,10 @@ class LocalCVAdapter(unittest.TestCase):
         self.assertEqual(self.run_all(a, 4), 1)
         (doc,) = self.sent()
         contract.validate(doc)
-        self.assertEqual((doc["source"]["kind"], doc["source"]["method"], doc["source"]["needsReview"]), ("screen-capture", "ocr", False))
-        self.assertEqual(doc["source"]["confidence"]["frames"], 2)
+        self.assertEqual((doc["source"]["kind"], doc["source"]["method"], doc["source"]["needs_review"]), ("screen-capture", "ocr", False))
+        self.assertIsInstance(doc["source"]["confidence"], float)           # the contract's 0..1 number
+        self.assertGreaterEqual(doc["source"]["confidence"], 0.9)
+        self.assertEqual(doc["source"]["confidenceDetail"]["frames"], 2)
         self.assertEqual((doc["match"]["mode"], doc["match"]["map"], doc["match"]["replayId"]), ("Quick Play", "Yggdrasill Path", "105764114413"))
         self.assertEqual((doc["me"]["heroIds"], doc["me"]["kills"], doc["me"]["damageBlocked"]), (["1024"], 18, 0))
         for k in contract.SERVER_ONLY:

@@ -7,9 +7,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS: dict = {
-    # which validator the inbox has: "timestream-2.0.1" (default) or "confirmed" (uses the lists below)
+    # which validator the inbox has: "timestream-2.0.1" (default, any build) or "confirmed" (the 2026-12-18
+    # contract: 18v18, ocr, external_adapter). modes / kinds = None uses the confirmed lists built into contract.py
     "contract": {"profile": "timestream-2.0.1", "modes": None, "kinds": None,
-                 "grind_mode": "18v18", "ocr_kind": "ocr"},
+                 "grind_mode": "18v18", "ocr_kind": "ocr", "api_kind": "external_adapter"},
     # optional: your own player ID, only to CHECK files in imports\ (it is never written anywhere)
     "own_uid": "",
     "local_cv": {"my_name": "", "default_hero": None, "window_title": "Marvel Rivals",

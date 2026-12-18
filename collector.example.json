@@ -1,10 +1,11 @@
 {
   "contract": {
-    "profile": "timestream-2.0.1",
-    "modes": ["18v18"],
-    "kinds": ["ocr"],
+    "profile": "confirmed",
+    "modes": null,
+    "kinds": null,
     "grind_mode": "18v18",
-    "ocr_kind": "ocr"
+    "ocr_kind": "ocr",
+    "api_kind": "external_adapter"
   },
   "own_uid": "",
   "local_cv": {

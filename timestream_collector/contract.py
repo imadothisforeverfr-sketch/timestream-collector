@@ -12,8 +12,13 @@ from typing import Any
 
 SCHEMA = "match-ingest.v1"
 MAX_BYTES = 512 * 1024
-KINDS = ("screen-capture", "manual", "replay-review", "other")
+KINDS = ("screen-capture", "manual", "replay-review", "other")          # Timestream 2.0.1 before the update
 MODES = ("Quick Play", "Competitive", "Other")
+# confirmed by the main Timestream session on 2026-12-18 (INGEST_CONTRACT.md "Enum values")
+CONFIRMED_KINDS = ("screen-capture", "ocr", "manual", "replay-review", "external_adapter", "other")
+CONFIRMED_MODES = ("Quick Play", "Competitive", "18v18", "Other")
+OCR_KIND = "ocr"
+API_KIND = "external_adapter"
 RESULTS = ("win", "loss", "draw")
 ROLES = ("Vanguard", "Duelist", "Strategist")
 EARLIEST = datetime(2024, 12, 1, tzinfo=timezone.utc)
@@ -25,7 +30,15 @@ ME_INTS = ("kills", "deaths", "assists", "finalHits", "damageDealt", "damageTake
 # server-only: no screen or page Timestream may read shows these, so adapters leave them None.
 # abilities = per-ability splits; killMatrix = who-killed-whom by hero (an extra field, ignored by v1 readers).
 SERVER_ONLY = ("healingReceived", "damageBoostReceived", "abilities", "killMatrix")
-UID_KEYS = ("uid", "playerid", "player_id")
+UID_KEYS = ("uid", "playerid", "player_id", "player_uid")
+
+
+def is_uid_key(k: str) -> bool:
+    """Timestream's rule: uid, playerId, player_id and anything ending in "uid" (player_uid, mvp_uid ...)."""
+    k = str(k).lower()
+    return k in ("playerid", "player_id") or k.endswith("uid")
+
+
 LOBBY_KEYS = ("team", "isMe", "name", "heroIds", "kills", "deaths", "assists",
               "damageDealt", "healingGiven", "damageBlocked")
 METHODS = ("ocr", "api", "manual", "sample", "other")   # extra source.method: how the numbers were read
@@ -84,17 +97,20 @@ def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, 
         m["modeName"] = mode_name
     m.update({k: v for k, v in (match or {}).items() if k not in ("endedAt", "mode", "result")})
     me_full = blank_me()
-    me_full.update({k: v for k, v in (me or {}).items() if k.lower() not in UID_KEYS})
+    me_full.update({k: v for k, v in (me or {}).items() if not is_uid_key(k)})
     me_full["heroIds"] = list(hero_ids)
     src: dict[str, Any] = {"name": source_name, "kind": source_kind}
     if source_version:
         src["version"] = source_version
     if method:
         src["method"] = method
-    if confidence:
-        src["confidence"] = confidence
+    if confidence:   # the contract's source.confidence is one number 0..1; per-field detail rides alongside
+        src["confidence"] = round(float(confidence.get("overall") or 0.0), 2)
+        detail = {k: v for k, v in confidence.items() if k != "overall"}
+        if any(v not in (None, {}) for v in detail.values()):
+            src["confidenceDetail"] = detail
     if needs_review is not None:
-        src["needsReview"] = bool(needs_review)
+        src["needs_review"] = bool(needs_review)
     doc: dict[str, Any] = {"schema": SCHEMA, "source": src, "match": m, "me": me_full}
     if lobby:
         doc["lobby"] = [strip_ids(row) for row in lobby]
@@ -122,7 +138,7 @@ def _find_uid(o: Any, path: str = "", top: bool = True) -> str:
             if top and k == "me":
                 continue
             p = f"{path}.{k}" if path else k
-            if k.lower() in UID_KEYS and v not in (None, ""):
+            if is_uid_key(k) and v not in (None, ""):
                 return p
             f = _find_uid(v, p, False)
             if f:
@@ -152,12 +168,17 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
     if src.get("method") is not None and src["method"] not in METHODS:
         raise ContractError("source.method must be one of " + ", ".join(METHODS))
     conf = src.get("confidence")
-    if conf is not None:
-        if not isinstance(conf, dict):
-            raise ContractError("source.confidence must be an object")
-        for k, v in {**conf, **(conf.get("fields") or {})}.items():
-            if k not in ("fields", "frames") and v is not None and (not _num(v) or not 0 <= v <= 1):
-                raise ContractError(f"source.confidence.{k} must be 0..1")
+    if conf is not None and (not _num(conf) or not 0 <= conf <= 1):
+        raise ContractError("source.confidence must be a number 0..1 or null")
+    if src.get("needs_review") is not None and not isinstance(src["needs_review"], bool):
+        raise ContractError("source.needs_review must be true, false or null")
+    det = src.get("confidenceDetail")
+    if det is not None:
+        if not isinstance(det, dict):
+            raise ContractError("source.confidenceDetail must be an object")
+        for k, v in (det.get("fields") or {}).items():
+            if v is not None and (not _num(v) or not 0 <= v <= 1):
+                raise ContractError(f"source.confidenceDetail.fields.{k} must be 0..1")
     m = doc.get("match")
     if not isinstance(m, dict):
         raise ContractError("match is missing")
@@ -211,7 +232,7 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
         raise ContractError(f"{uid_at}: other players' IDs aren't accepted")
     # stricter than Timestream (which allows your own uid in "me"): this tool never sends any player ID
     for k, v in me.items():
-        if k.lower() in UID_KEYS and v not in (None, ""):
+        if is_uid_key(k) and v not in (None, ""):
             raise ContractError(f"me.{k}: this collector never sends player IDs")
     if me.get("killMatrix") is not None and not isinstance(me["killMatrix"], (list, dict)):
         raise ContractError("me.killMatrix must be a list, an object or null")

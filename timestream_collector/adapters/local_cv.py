@@ -5,7 +5,7 @@ Never game files, memory, logs or process internals, never Overwolf, never scrap
 Only YOUR row leaves this adapter; other players' names and numbers are used to find the columns and dropped.
 
 - A complete, agreed reading (two frames in a row) becomes an inbox file (kind screen-capture, method ocr,
-  with source.confidence and source.needsReview).
+  with source.confidence (0..1), source.confidenceDetail (frames, per field) and source.needs_review).
 - A reading that is missing your hero, the result or your row becomes a draft in state\\drafts\\ in the
   imports\\ format: fill in what's missing, move it to imports\\ and run --once.
 """

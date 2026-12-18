@@ -58,8 +58,8 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
   no lobby, no names (not even yours), no player IDs in the file.
 - States: IDLE → MATCH_END_BANNER → SCOREBOARD_STABLE → CONSENSUS_LOCKED (two frames agree) → EMIT_READY →
   COOLDOWN (nothing more until the scoreboard has gone).
-- Each file carries `source.method: "ocr"`, `source.confidence` (overall, frames, per field, 0..1) and
-  `source.needsReview` (true when anything was below 0.6 or guessed).
+- Each file carries `source.method: "ocr"`, `source.confidence` (one number 0..1), `source.confidenceDetail`
+  (frames, per field; Timestream ignores it) and `source.needs_review` (true when anything was below 0.6 or guessed).
 - Missing your hero, the result or your row? Nothing is sent. A draft goes to `state\drafts\`: fill in what's
   missing (for example `"heroId": "1036"`), move it to `imports\`, run `--once`.
 - Hero names and map names come from `timestream_collector\local_cv\game_names.json` (a snapshot; add new ones
@@ -81,7 +81,8 @@ Keys come from your MarvelRivalsAPI.com dashboard. `collector.json` and `state\`
   Always by your player ID, never by name, and never about anyone else.
 - **Your row only.** A match whose `match_player.player_uid` isn't `own_uid` goes to `state\rejected\` with a
   `.why.txt`. MVP/SVP IDs and everything about other players are dropped; nothing about them is cached.
-- Files are `"kind": "other"`, `"method": "api"`. Not in the v2 reply, so `null`: replay ID, damage blocked,
+- Files are `"kind": "external_adapter"` with the `confirmed` profile (`"kind": "other"` + `"method": "api"` on a
+  2.0.1 inbox). Not in the v2 reply, so `null` (Timestream shows "Not captured locally"): replay ID, damage blocked,
   final hits, healing received, damage boost, abilities. `game_mode_id` / `match_map_id` become names only if
   you list them in `external.game_modes` / `external.maps` (the API docs don't publish the list); otherwise the
   mode is `"Other"` + `"modeName": "game_mode <id>"`. `match_time_stamp` is read as the match start.
@@ -108,11 +109,16 @@ Order: API → hand entry → screen read. One inbox file per match:
 
 ## Contract versions (`contract.profile`)
 
-- **`timestream-2.0.1`** (default): modes Quick Play / Competitive / Other, kinds screen-capture / manual /
-  replay-review / other. 18v18 goes in as `"mode": "Other"` + `"modeName": "18v18"`; screen reads as
-  `"kind": "screen-capture"` + `"method": "ocr"`. Accepted by older and newer Timestream builds.
-- **`confirmed`**: once the Timestream build you run accepts more values, list them in `modes` / `kinds` and the
-  collector uses `grind_mode` / `ocr_kind` natively. A value is used only if it's in its list.
+- **`timestream-2.0.1`** (the default when there's no `collector.json`): modes Quick Play / Competitive / Other,
+  kinds screen-capture / manual / replay-review / other. 18v18 goes in as `"mode": "Other"` + `"modeName": "18v18"`;
+  screen reads as `"kind": "screen-capture"` + `"method": "ocr"`; API files as `"kind": "other"` + `"method": "api"`.
+  Accepted by older and newer Timestream builds.
+- **`confirmed`** (set in `collector.example.json`): the contract confirmed on 2026-12-18. Kinds `screen-capture`,
+  `ocr`, `manual`, `replay-review`, `external_adapter`, `other`; modes `Quick Play`, `Competitive`, `18v18`, `Other`;
+  results `win`, `loss`, `draw`. 18v18 goes in as `"mode": "18v18"` (modeName kept), screen reads as `"kind": "ocr"`,
+  API files as `"kind": "external_adapter"`. `modes` / `kinds` `null` = these built-in lists; a list there
+  replaces them, and a value is used only if it's in its list. Needs a Timestream build with the update.
+- Timestream keeps the first file for a match; all reconciling happens here, before the inbox.
 
 ## Rules this tool keeps
 
@@ -121,7 +127,8 @@ Order: API → hand entry → screen read. One inbox file per match:
 - Written as `name.json.tmp` in the inbox folder, flushed, then renamed to `name.json`; on any error the
   `.tmp` is removed.
 - `healingReceived`, `damageBoostReceived`, `abilities` and `killMatrix` are `null`; unknown stats are `null`, never `0`.
-- No player IDs leave this tool. A file in `imports\` with an ID in `me` is refused unless it equals
+- No player IDs leave this tool. Like Timestream, any key named `uid`, `playerId`, `player_id` or ending in `uid`
+  (`player_uid`, `mvp_uid` ...) counts as one; outside `me` it always rejects the file. A file in `imports\` with an ID in `me` is refused unless it equals
   `own_uid` in `collector.json`, and even then the ID is removed before sending.
 - The same match is never sent twice, from any source: `matchId` / `replayId`, for screen reads a
   fingerprint of your stat line for 3 hours, and across sources the match check above (`state\sent.json`).

@@ -6,11 +6,15 @@
 (`%AppData%\Timestream\inbox\`), with no coupling to Timestream's code, repo or release zip. Same code for the
 user's own build and the public one; only `collector.json` (key, `own_uid`, `my_name`) and `state\` differ.
 
-**Status (2026-12-18):** v0.3.0. Sources, in cascade order: `external_adapter` (MarvelRivalsAPI.com v2, your
+**Status (2026-12-18):** v0.3.1, synced to the contract the main Timestream session confirmed on 2026-12-18
+(kinds incl. `ocr` / `external_adapter`, mode `18v18`, result `draw`, any `*uid` key outside `me` rejected,
+`source.confidence` a 0..1 number, `source.needs_review`). `collector.example.json` uses `profile: confirmed`;
+with no `collector.json` the collector still writes the 2.0.1 form. 76 tests pass (system Python and `.venv`);
+Timestream's current validator (loaded in memory from a scratch copy, then deleted) accepted all 8 sample files
+from both profiles. Earlier, v0.3.0: sources, in cascade order: `external_adapter` (MarvelRivalsAPI.com v2, your
 own post-match history, opt-in, off by default) → `manual_import` → `local_cv` (screen reading). `router.py`
 holds screen reads while the API may still bring the same match, and falls back to them on 429 / timeout /
-error / miss. Ledger now matches the same match across sources and resolves drafts. 68 stdlib tests pass under
-the system Python and `.venv`. Neither the API nor a real scoreboard has been tried live.
+error / miss. Ledger now matches the same match across sources and resolves drafts. Neither the API nor a real scoreboard has been tried live.
 
 **Decision (user, 2026-12-18):** the API adapter is allowed, overriding the earlier "no unofficial API" pause,
 for own-player post-match history only. Still never: scraping, game memory/DLL hooks, Overwolf, live
@@ -36,26 +40,27 @@ units (seconds assumed), `X-RateLimit-Reset` form (epoch assumed, small values r
 lists for `external.game_modes` / `external.maps`. Timestream's validator wasn't re-run on an API file (method
 `api`, kind `other`): the collector's own check passes.
 
-**Contract notes:** Timestream's `src/Ingest17.cs` (10:59, 2026-12-18) accepts `mode "18v18"` and `kind "ocr"`,
-and treats `Other` + `modeName "18v18"` as 18v18. `docs/INGEST_CONTRACT.md` still lists only the 2.0.1 values and
-still says "no unofficial API endpoints". Default profile stays `timestream-2.0.1`. Timestream keeps the first
-copy of a match: the contract has no "replace", so a screen read already sent can't be upgraded afterwards.
+**Contract notes:** `docs/INGEST_CONTRACT.md` and the validator were updated together (11:28-11:29, 2026-12-18)
+and agree. Timestream is first-write-wins; reconciling stays in the collector. The collector stays stricter than
+the contract: it never sends any player ID, even your own in `me`.
 
 **Files:** `collector.py`, `collector.example.json`, `requirements-cv.txt`, `timestream_collector\{cli,config,compat,
 contract,inbox,ledger,router,sample}.py`, `timestream_collector\adapters\*.py`, `timestream_collector\local_cv\{parse,
 machine,ocr,capture}.py` + `game_names.json`, `tests\test_collector.py`, `tests\test_local_cv.py`,
 `tests\test_external.py`, `tests\fixtures\*`.
 
-**Next step:** user confirms the Timestream validator update is in the running build, then the live check:
+**Next step:** the live check, with Timestream restarted on the build that has the 2026-12-18 contract:
+copy `collector.example.json` to `collector.json` (sets `profile: confirmed`, add `my_name`), then
 `python collector.py --sample` and `--status` (file in `done\`). Then, if they want the API: key + `own_uid` +
 `external.enabled` in `collector.json`, `python collector.py --once`, check the file in `done\` and fill
 `external.game_modes` from what comes back. Then one real match with `--watch` to tune the parser.
 
 **Waiting on the user:** confirmation of the Timestream build; `collector.json` (`my_name`, and for the API the
-key + `own_uid`); the contract doc update in the main chat; reading MarvelRivalsAPI.com's terms.
+key + `own_uid`); reading MarvelRivalsAPI.com's terms.
 
 ## Log
 
+- 2026-12-18: v0.3.1: confirmed contract sync (enums, `*uid` rule, confidence number + needs_review), 76 tests.
 - 2026-12-18: v0.3.0: opt-in MarvelRivalsAPI adapter, cascade router, cross-source ledger, 68 tests.
 - 2026-12-18: v0.2.0: local_cv engine, compat profiles, ledger, own-UID check, 51 tests.
 - 2026-12-18: v0.1.0 skeleton; contract audit and tests; git repo (local only).

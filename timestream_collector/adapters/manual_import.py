@@ -45,7 +45,7 @@ class ManualImport:
         if not isinstance(me, dict):
             return
         for k, v in me.items():
-            if k.lower() in contract.UID_KEYS and v not in (None, ""):
+            if contract.is_uid_key(k) and v not in (None, ""):
                 if not own_uid:
                     raise contract.ContractError(f"me.{k} is set but collector.json has no own_uid to check it against")
                 if str(v).strip() != own_uid:
@@ -57,7 +57,7 @@ class ManualImport:
         if raw.get("schema") == contract.SCHEMA:  # already a full contract file: pass it through, minus every player ID
             doc = dict(raw)
             if isinstance(doc.get("me"), dict):
-                doc["me"] = {k: v for k, v in doc["me"].items() if k.lower() not in contract.UID_KEYS}
+                doc["me"] = {k: v for k, v in doc["me"].items() if not contract.is_uid_key(k)}
             if doc.get("lobby"):
                 doc["lobby"] = [contract.strip_ids(r) for r in doc["lobby"]]
             m = doc.get("match")

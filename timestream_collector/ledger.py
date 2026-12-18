@@ -50,7 +50,7 @@ def record(doc: dict) -> dict:
         end = datetime.fromisoformat(m["endedAt"]).timestamp()
     except (KeyError, TypeError, ValueError):
         end = None
-    return {"source": source_of(doc), "needsReview": bool((doc.get("source") or {}).get("needsReview")),
+    return {"source": source_of(doc), "needsReview": bool((doc.get("source") or {}).get("needs_review")),
             "end": end, "hero": (me.get("heroIds") or [None])[0], "result": m.get("result"),
             "kda": [me.get("kills"), me.get("deaths"), me.get("assists")],
             "matchId": m.get("matchId"), "replayId": m.get("replayId")}
