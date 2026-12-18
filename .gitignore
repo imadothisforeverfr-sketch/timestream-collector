@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.tmp
+*.why.txt
+# local match files: imports stay on this PC
+imports/*.json
+imports/sent/
+imports/failed/
+# a test inbox made with --inbox inside this folder
+inbox/
+.venv/
+.vscode/
+.idea/
