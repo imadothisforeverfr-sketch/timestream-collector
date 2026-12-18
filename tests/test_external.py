@@ -135,7 +135,7 @@ class Api(Base):
             self.assertNotIn(KEY, text)
             self.assertIsNone(PATHLIKE.search(text))
             self.assertFalse({"uid", "playerId", "player_id", "player_uid", "mvp_uid"} & set(all_keys(doc)))
-            for k in contract.SERVER_ONLY + ("damageBlocked", "finalHits"):   # not in v2: unknown, never 0
+            for k in contract.OWN_SOURCE_ONLY + ("damageBlocked", "finalHits"):   # not in v2: unknown, never 0
                 self.assertIsNone(doc["me"][k], k)
             self.assertEqual((doc["source"]["kind"], doc["source"]["method"], doc["source"]["needs_review"]),
                              ("other", "api", False))

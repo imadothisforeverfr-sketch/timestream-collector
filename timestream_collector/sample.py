@@ -1,5 +1,7 @@
-"""One clearly-fake match that uses every part of the contract: required fields, server-only
-fields left null, a lobby without UIDs, and one event of each documented type."""
+"""One clearly-fake match that uses every part of the contract: required fields, own-source-only
+fields left null, a lobby without UIDs, one event of each documented type (2.0.2: kill / death with
+hero IDs, a fight window, minimap positions) and a proficiency row. The name has "sample" in it,
+so Timestream never saves it as a game or a proficiency reading."""
 from __future__ import annotations
 
 import random
@@ -33,13 +35,17 @@ def make() -> dict:
              "assists": None, "damageDealt": None, "healingGiven": None, "damageBlocked": None},
         ],
         events=[
-            {"at": 61, "type": "kill", "data": {"victimHeroId": None, "byMe": True}},
+            contract.fight_event(55, 75, "win"),
+            contract.kill_event(61, "1011", pos={"x": 0.42, "y": 0.58, "space": "minimap"}),
             {"at": 95, "type": "assist", "data": None},
-            {"at": 140, "type": "death", "data": {"killerHeroId": None, "cause": "caught alone"}},
+            contract.death_event(140, "1029", "caught alone", pos={"x": 0.61, "y": 0.33, "space": "minimap"}),
+            {"at": 190, "type": "ult", "data": {"state": "ready"}},
             {"at": 200, "type": "ult", "data": {"state": "used"}},
+            contract.kill_event(204, None),
             {"at": 240, "type": "round", "data": {"n": 1, "result": "win"}},
             {"at": 300, "type": "objective", "data": {"text": "point captured"}},
             {"at": 305, "type": "note", "data": {"text": f"collector sample run {run}"}},
         ],
+        proficiency=[{"heroId": "1036", "level": 12, "points": 340, "pointsToNext": 60}],
     )
     return doc

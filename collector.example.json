@@ -14,7 +14,15 @@
     "window_title": "Marvel Rivals",
     "interval_sec": 2,
     "clear_frames": 3,
-    "cooldown_sec": 20
+    "cooldown_sec": 20,
+    "live": {
+      "enabled": false,
+      "killfeed_roi": [0.70, 0.06, 0.995, 0.34],
+      "ult_ring": [0.5, 0.895, 0.032],
+      "minimap_roi": [0.012, 0.025, 0.175, 0.31],
+      "arrow_rgb": [255, 214, 64],
+      "level_xp": null
+    }
   },
   "external": {
     "enabled": false,

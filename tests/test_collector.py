@@ -41,7 +41,7 @@ class SampleMatchesContract(unittest.TestCase):
         self.assertEqual(d["schema"], "match-ingest.v1")
         self.assertTrue(1 <= len(d["source"]["name"]) <= 40)
         self.assertIn(d["source"]["kind"], contract.KINDS)
-        self.assertLessEqual(set(d), {"schema", "source", "match", "me", "lobby", "events"})
+        self.assertLessEqual(set(d), {"schema", "source", "match", "me", "lobby", "events", "proficiency"})
 
     def test_match_required_and_nullable(self):
         m = self.doc["match"]
@@ -55,7 +55,7 @@ class SampleMatchesContract(unittest.TestCase):
 
     def test_me_server_only_fields_are_null(self):
         me = self.doc["me"]
-        for k in contract.SERVER_ONLY:
+        for k in contract.OWN_SOURCE_ONLY:
             self.assertIn(k, me)
             self.assertIsNone(me[k], k)
         for k in contract.ME_INTS:
@@ -73,7 +73,7 @@ class SampleMatchesContract(unittest.TestCase):
 
     def test_events_cover_every_documented_type(self):
         ev = self.doc["events"]
-        self.assertEqual({e["type"] for e in ev}, {"kill", "death", "assist", "ult", "round", "objective", "note"})
+        self.assertEqual({e["type"] for e in ev}, set(contract.EVENT_TYPES))
         for e in ev:
             self.assertGreaterEqual(e["at"], 0)
             self.assertIn("data", e)

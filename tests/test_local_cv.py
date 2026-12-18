@@ -219,7 +219,7 @@ class LocalCVAdapter(unittest.TestCase):
         self.assertEqual(doc["source"]["confidenceDetail"]["frames"], 2)
         self.assertEqual((doc["match"]["mode"], doc["match"]["map"], doc["match"]["replayId"]), ("Quick Play", "Yggdrasill Path", "105764114413"))
         self.assertEqual((doc["me"]["heroIds"], doc["me"]["kills"], doc["me"]["damageBlocked"]), (["1024"], 18, 0))
-        for k in contract.SERVER_ONLY:
+        for k in contract.OWN_SOURCE_ONLY:
             self.assertIsNone(doc["me"][k], k)
         self.assertIsNone(doc["me"]["damageTaken"])   # not on this scoreboard: unknown, never 0
         self.assertNotIn("lobby", doc)
@@ -264,7 +264,7 @@ class LocalCVAdapter(unittest.TestCase):
 
     def test_a_bad_document_goes_to_the_collectors_rejected_folder(self):
         a = self.adapter(["scoreboard_qp_1080p"], [0, 0])
-        with mock.patch.object(LocalCV, "to_doc", staticmethod(lambda em, ended_at=None: {**sample.make(), "lobby": [{"team": 1, "uid": "9"}]})):
+        with mock.patch.object(LocalCV, "to_doc", staticmethod(lambda em, ended_at=None, **kw: {**sample.make(), "lobby": [{"team": 1, "uid": "9"}]})):
             self.assertEqual(self.run_all(a, 2), 0)
         self.assertTrue(list((self.state / "rejected").glob("*.why.txt")))
         self.assertFalse(self.box.exists() and list(self.box.glob("*")))

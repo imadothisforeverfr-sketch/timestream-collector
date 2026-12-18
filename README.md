@@ -66,6 +66,25 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
   there). Heroes are portraits on the scoreboard, so if no hero name is written in your row set
   `local_cv.default_hero` to the hero ID you play most; it is flagged for review.
 
+### In-match events (contract 2.0.2, opt-in, not yet checked on a real match)
+
+Off by default. `"local_cv": {"live": {"enabled": true}}` in `collector.json` turns it on; the same window
+frames then also feed `timestream_collector\local_cv\live.py`, and the next scoreboard file carries:
+
+- **kill / death events** from the kill feed (top right): only rows that show **your** name. Your name on the left
+  = a kill you made (`victimHeroId`), on the right = your death (`killerHeroId`). Hero IDs come from matching the
+  other player's portrait against your own captures in `state\portraits\<heroId>.png` (none ship with this tool;
+  without them the hero is `null`). No name is kept; a row on screen for several frames counts once.
+- **ult events** from your ult charge ring (bottom centre): lit for two frames = `ready`, then dark = `used`.
+- **positions** (`pos` with `"space": "minimap"`) from your own arrow on the minimap, on each of those events.
+  If your arrow never leaves the middle of the minimap (a minimap that follows you), no positions are sent.
+- **fight events** (`fight {end, result}`) from every kill-feed row's team tint: rows under 20 s apart are one
+  fight; more kills for your team = win. Counts only, no names.
+- **proficiency[]** when your hero's proficiency screen is on screen (`LV 12 ... 340 / 400`), sent with the next match.
+
+Every screen region and colour in `live.DEFAULTS` is a first guess; each can be set under `local_cv.live`
+(`killfeed_roi`, `ult_ring`, `minimap_roi`, `arrow_rgb`, `ally_rgb`, `enemy_rgb`, `level_xp` ...).
+
 ## Your match history from MarvelRivalsAPI.com (`external_adapter`, opt-in)
 
 Off by default. It does nothing, and makes no network calls, until `collector.json` has all three:
@@ -126,7 +145,13 @@ Order: API → hand entry → screen read. One inbox file per match:
   fails goes to `state\rejected\` (or `imports\failed\`) with a `.why.txt`, never to the inbox.
 - Written as `name.json.tmp` in the inbox folder, flushed, then renamed to `name.json`; on any error the
   `.tmp` is removed.
-- `healingReceived`, `damageBoostReceived`, `abilities` and `killMatrix` are `null`; unknown stats are `null`, never `0`.
+- `healingReceived`, `damageBoostReceived` and `abilities` are filled only when your own source really returns
+  your own value (your own match detail screen, or the external adapter's reply about you); no adapter has such a
+  source yet, so today they are `null`. Unknown stats are `null`, never `0`.
+- `me.killMatrix` is never sent (Timestream doesn't read it): who-killed-whom goes in `kill` / `death` events with
+  hero IDs only. Known event types may carry only their documented `data` keys, so no name can ride along.
+- `proficiency` rows that don't fit (no 4-digit `heroId`, `level` outside 1-999, negative `points`) are dropped,
+  never a reason to refuse the file. Sample / test files keep `sample`, `selftest` or `smoke` in `source.name`.
 - No player IDs leave this tool. Like Timestream, any key named `uid`, `playerId`, `player_id` or ending in `uid`
   (`player_uid`, `mvp_uid` ...) counts as one; outside `me` it always rejects the file. A file in `imports\` with an ID in `me` is refused unless it equals
   `own_uid` in `collector.json`, and even then the ID is removed before sending.

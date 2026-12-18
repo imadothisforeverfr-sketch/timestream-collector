@@ -57,7 +57,13 @@ class ManualImport:
         if raw.get("schema") == contract.SCHEMA:  # already a full contract file: pass it through, minus every player ID
             doc = dict(raw)
             if isinstance(doc.get("me"), dict):
-                doc["me"] = {k: v for k, v in doc["me"].items() if not contract.is_uid_key(k)}
+                doc["me"] = {k: v for k, v in doc["me"].items()
+                             if not contract.is_uid_key(k) and k not in contract.RETIRED_ME}
+            if "proficiency" in doc:   # Timestream's rule: bad rows are skipped, never a reason to reject
+                rows, _ = contract.clean_proficiency(doc["proficiency"])
+                doc.pop("proficiency")
+                if rows:
+                    doc["proficiency"] = rows
             if doc.get("lobby"):
                 doc["lobby"] = [contract.strip_ids(r) for r in doc["lobby"]]
             m = doc.get("match")
@@ -67,14 +73,14 @@ class ManualImport:
             return doc
         me = {k: raw.get(k) for k in (*contract.ME_INTS, "role", "accuracy") if k in raw}
         mode = raw["mode"]
-        for k in contract.SERVER_ONLY:  # a hand-typed file can't know these
+        for k in contract.OWN_SOURCE_ONLY:  # a hand-typed short file can't show these came from your own source
             me.pop(k, None)
         match = {k: raw.get(k) for k in ("matchId", "replayId", "durationSec", "map", "score") if k in raw}
         hero = raw["heroIds"] if isinstance(raw.get("heroIds"), list) else [str(raw["heroId"])]
         return contract.build(source_name="timestream-collector", source_version=__version__,
                               source_kind="manual", ended_at=datetime.fromisoformat(raw["endedAt"]),
                               mode=mode, result=raw["result"], hero_ids=hero, match=match, me=me,
-                              events=raw.get("events"))
+                              events=raw.get("events"), proficiency=raw.get("proficiency"))
 
     def _move(self, tag: str, sub: str) -> Path | None:
         p = self._paths.pop(tag, None)

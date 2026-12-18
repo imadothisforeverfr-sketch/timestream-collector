@@ -27,9 +27,22 @@ EARLIEST = datetime(2024, 12, 1, tzinfo=timezone.utc)
 ME_INTS = ("kills", "deaths", "assists", "finalHits", "damageDealt", "damageTaken",
            "damageBlocked", "healingGiven", "healingReceived", "damageBoostReceived",
            "rankPointsDelta")
-# server-only: no screen or page Timestream may read shows these, so adapters leave them None.
-# abilities = per-ability splits; killMatrix = who-killed-whom by hero (an extra field, ignored by v1 readers).
-SERVER_ONLY = ("healingReceived", "damageBoostReceived", "abilities", "killMatrix")
+# own-source-only (contract 2.0.2): filled ONLY when your own source really returns your own value (your own
+# match detail screen, or the opt-in external adapter's reply about you); otherwise None, never 0.
+# No adapter in this tool has such a source yet, so all of them leave these None.
+OWN_SOURCE_ONLY = ("healingReceived", "damageBoostReceived", "abilities")
+SERVER_ONLY = OWN_SOURCE_ONLY   # the pre-2.0.2 name, kept for older callers
+# who-killed-whom goes in kill / death events (hero IDs only); Timestream never reads me.killMatrix
+RETIRED_ME = ("killMatrix",)
+EVENT_TYPES = ("kill", "death", "assist", "ult", "round", "objective", "note", "fight")
+# the only data keys each event may carry: no names (yours or anyone's), no IDs other than hero IDs
+EVENT_DATA_KEYS = {
+    "kill": ("victimHeroId", "byMe"), "death": ("killerHeroId", "cause"), "ult": ("state",),
+    "round": ("n", "result"), "objective": ("text",), "note": ("text",), "fight": ("end", "result"),
+}
+DEATH_CAUSES = ("picked first", "staggered", "traded", "enemy ult", "out of position", "caught alone", "no escape")
+PROF_KEYS = ("heroId", "level", "points", "pointsToNext")
+MAX_PROF_ROWS = 60
 UID_KEYS = ("uid", "playerid", "player_id", "player_uid")
 
 
@@ -78,14 +91,61 @@ def blank_me() -> dict[str, Any]:
         me[k] = None
     me["accuracy"] = None
     me["abilities"] = None
-    me["killMatrix"] = None
     return me
+
+
+def is_hero_id(v: Any) -> bool:
+    return isinstance(v, str) and len(v) == 4 and v.isdigit()
+
+
+def kill_event(at: float, victim_hero_id: str | None = None, pos: dict | None = None) -> dict:
+    """A kill you made. Hero ID only: the victim's name never leaves this tool."""
+    e = {"at": round(float(at), 1), "type": "kill",
+         "data": {"victimHeroId": victim_hero_id if is_hero_id(victim_hero_id) else None, "byMe": True}}
+    if pos:
+        e["pos"] = pos
+    return e
+
+
+def death_event(at: float, killer_hero_id: str | None = None, cause: str | None = None, pos: dict | None = None) -> dict:
+    """You died. Hero ID only: the killer's name never leaves this tool."""
+    e = {"at": round(float(at), 1), "type": "death",
+         "data": {"killerHeroId": killer_hero_id if is_hero_id(killer_hero_id) else None,
+                  "cause": cause if cause in DEATH_CAUSES else None}}
+    if pos:
+        e["pos"] = pos
+    return e
+
+
+def fight_event(start: float, end: float, result: str) -> dict:
+    return {"at": round(float(start), 1), "type": "fight", "data": {"end": round(float(end), 1), "result": result}}
+
+
+def clean_proficiency(rows: Any) -> tuple[list[dict], int]:
+    """Timestream's rule for proficiency rows: keep the ones that fit, skip (never reject) the rest.
+    Returns (good rows, skipped count). A row fits with a 4-digit heroId, a whole level 1..999,
+    points null or >= 0; pointsToNext that isn't a number >= 0 becomes null."""
+    good, skipped = [], 0
+    for r in (rows if isinstance(rows, list) else [])[:MAX_PROF_ROWS]:
+        if not isinstance(r, dict) or not is_hero_id(r.get("heroId")) or not _int(r.get("level")) or not 1 <= r["level"] <= 999:
+            skipped += 1
+            continue
+        pts = r.get("points")
+        if pts is not None and (not _num(pts) or pts < 0):
+            skipped += 1
+            continue
+        nx = r.get("pointsToNext")
+        good.append({"heroId": r["heroId"], "level": int(r["level"]),
+                     "points": int(pts) if _int(pts) else pts,
+                     "pointsToNext": (int(nx) if _int(nx) else nx) if _num(nx) and nx >= 0 else None})
+    return good, skipped
 
 
 def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, result: str,
           hero_ids: list[str], source_version: str | None = None, match: dict | None = None,
           me: dict | None = None, lobby: list | None = None, events: list | None = None,
-          method: str | None = None, confidence: dict | None = None, needs_review: bool | None = None) -> dict:
+          method: str | None = None, confidence: dict | None = None, needs_review: bool | None = None,
+          proficiency: list | None = None) -> dict:
     """Assemble a match-ingest.v1 document. Unknown stats stay None. Lobby rows lose any UID.
     `mode` may be any game mode text ("18v18", "Quick Match"...): normalize_mode() maps it."""
     if ended_at.tzinfo is None:
@@ -97,7 +157,7 @@ def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, 
         m["modeName"] = mode_name
     m.update({k: v for k, v in (match or {}).items() if k not in ("endedAt", "mode", "result")})
     me_full = blank_me()
-    me_full.update({k: v for k, v in (me or {}).items() if not is_uid_key(k)})
+    me_full.update({k: v for k, v in (me or {}).items() if not is_uid_key(k) and k not in RETIRED_ME})
     me_full["heroIds"] = list(hero_ids)
     src: dict[str, Any] = {"name": source_name, "kind": source_kind}
     if source_version:
@@ -116,6 +176,9 @@ def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, 
         doc["lobby"] = [strip_ids(row) for row in lobby]
     if events:
         doc["events"] = events
+    rows, _skipped = clean_proficiency(proficiency)
+    if rows:
+        doc["proficiency"] = rows
     return doc
 
 
@@ -234,8 +297,8 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
     for k, v in me.items():
         if is_uid_key(k) and v not in (None, ""):
             raise ContractError(f"me.{k}: this collector never sends player IDs")
-    if me.get("killMatrix") is not None and not isinstance(me["killMatrix"], (list, dict)):
-        raise ContractError("me.killMatrix must be a list, an object or null")
+    if me.get("killMatrix") is not None:   # Timestream ignores it: who-killed-whom goes in kill / death events
+        raise ContractError("me.killMatrix isn't read by Timestream: send kill / death events with hero IDs instead")
     lobby = doc.get("lobby")
     if lobby is not None and not isinstance(lobby, list):
         raise ContractError("lobby must be a list")
@@ -259,14 +322,49 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
             raise ContractError('each event needs "at" (seconds >= 0) and "type"')
         if e["type"] == "note" and len(str((e.get("data") or {}).get("text", ""))) > 160:
             raise ContractError("note events are at most 160 characters")
+        _check_event_data(e)
         pos = e.get("pos")
         if pos is not None:
             if not isinstance(pos, dict) or not all(_num(pos.get(a)) and 0 <= pos[a] <= 1 for a in ("x", "y")):
                 raise ContractError("events[].pos needs numeric x and y between 0 and 1")
             if pos.get("space") not in (None, "", *POS_SPACES):
                 raise ContractError('events[].pos.space must be "picture" or "minimap"')
+    prof = doc.get("proficiency")
+    if prof is not None:
+        if not isinstance(prof, list):
+            raise ContractError("proficiency must be a list")
+        for i, r in enumerate(prof):   # Timestream skips bad rows; anything this tool sends is already clean
+            if isinstance(r, dict) and set(r) - set(PROF_KEYS):
+                raise ContractError(f"proficiency[{i}] has keys other than {', '.join(PROF_KEYS)}")
     if len(dumps(doc).encode("utf-8")) > MAX_BYTES:
         raise ContractError("over 512 KB")
+
+
+def _check_event_data(e: dict) -> None:
+    """Stricter than Timestream (it keeps unknown data): known event types carry only their documented keys,
+    so no player name or other ID can ride along. Unknown types stay allowed, as the contract says."""
+    t, d = e["type"], e.get("data")
+    if t not in EVENT_DATA_KEYS:
+        return
+    if d is None:
+        return
+    if not isinstance(d, dict):
+        raise ContractError(f"{t} event data must be an object or null")
+    extra = set(d) - set(EVENT_DATA_KEYS[t])
+    if extra:
+        raise ContractError(f"{t} event data has keys the contract doesn't list: {', '.join(sorted(extra))}")
+    for k in ("victimHeroId", "killerHeroId"):
+        if d.get(k) is not None and not is_hero_id(d[k]):
+            raise ContractError(f"{t} event {k} must be a 4-digit hero ID or null")
+    if t == "death" and d.get("cause") is not None and d["cause"] not in DEATH_CAUSES:
+        raise ContractError("death event cause must be one of the death tags or null")
+    if t == "ult" and d.get("state") not in ("ready", "used"):
+        raise ContractError('ult event state must be "ready" or "used"')
+    if t == "fight":
+        if not _num(d.get("end")) or d["end"] < e["at"]:
+            raise ContractError('fight event needs data.end (seconds) >= "at"')
+        if d.get("result") not in ("win", "loss"):
+            raise ContractError('fight event result must be "win" or "loss"')
 
 
 def dumps(doc: dict) -> str:
