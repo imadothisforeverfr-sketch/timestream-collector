@@ -35,6 +35,13 @@ class Frame:
         return tuple(sum(p[c] for p in px) // len(px) for c in range(3))  # type: ignore[return-value]
 
 
+LAST_SCALE: int | None = None   # display scale (%) of the window find_window last found
+
+
+def window_scale() -> int | None:
+    return LAST_SCALE
+
+
 def _dpi_aware() -> None:
     # physical pixels everywhere, so window rectangles line up with the screen copy at 125% / 150% scaling
     try:
@@ -75,6 +82,11 @@ def find_window(title_part: str = "Marvel Rivals") -> tuple[int, int, int, int] 
         u.EnumWindows(cb, 0)
     if not found:
         return None
+    global LAST_SCALE
+    try:   # the window's own DPI (Windows 10 1607+): 96 = 100 %, 144 = 150 % ...
+        LAST_SCALE = int(round(u.GetDpiForWindow(found[0]) * 100 / 96)) or None
+    except (AttributeError, OSError):
+        LAST_SCALE = None
     rc = wintypes.RECT()
     u.GetClientRect(found[0], ctypes.byref(rc))
     pt = wintypes.POINT(0, 0)
@@ -83,12 +95,42 @@ def find_window(title_part: str = "Marvel Rivals") -> tuple[int, int, int, int] 
     return (pt.x, pt.y, w, h) if w > 200 and h > 200 else None
 
 
+_GRABBER = None   # one screen grabber for the whole run: making one per frame cost 15-75 ms
+
+
 def grab(rect: tuple[int, int, int, int]) -> Frame:
+    global _GRABBER
     import mss  # only needed for live capture
     left, top, width, height = rect
-    with mss.MSS() if hasattr(mss, "MSS") else mss.mss() as s:
-        img = s.grab({"left": left, "top": top, "width": width, "height": height})
+    if _GRABBER is None:
+        _GRABBER = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
+    try:
+        img = _GRABBER.grab({"left": left, "top": top, "width": width, "height": height})
+    except Exception:
+        _GRABBER = None   # a lost device context (display change): a fresh grabber next time
+        raise
     return Frame(bytes(img.bgra), img.width, img.height)
+
+
+def crop(frame: Frame, box: tuple[int, int, int, int], k: int = 1) -> Frame:
+    """A region of a frame, optionally enlarged k times (k = 1 or 2; small text OCRs better at 2x). C-speed slicing."""
+    from array import array
+    x0, y0, x1, y1 = (max(0, box[0]), max(0, box[1]), min(frame.width, box[2]), min(frame.height, box[3]))
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    row = frame.width * 4
+    rows = [frame.bgra[(y0 + j) * row + x0 * 4:(y0 + j) * row + x1 * 4] for j in range(h)]
+    if k == 1:
+        return Frame(b"".join(rows), w, h)
+    out = []
+    for r in rows:
+        a = array("I", r)
+        b = array("I", bytes(len(a) * 8))
+        b[0::2] = a
+        b[1::2] = a
+        bb = b.tobytes()
+        out.append(bb)
+        out.append(bb)
+    return Frame(b"".join(out), w * 2, h * 2)
 
 
 def load_image(path) -> Frame:
@@ -117,3 +159,62 @@ def load_image(path) -> Frame:
 
     bgra, width, height = asyncio.run(go())
     return Frame(bgra, width, height)
+
+
+def _decode(data: bytes) -> Frame:
+    import asyncio
+
+    async def go():
+        from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat
+        from winrt.windows.storage.streams import Buffer, DataWriter, InMemoryRandomAccessStream
+        stream = InMemoryRandomAccessStream()
+        w = DataWriter(stream)
+        w.write_bytes(data)
+        await w.store_async()
+        await w.flush_async()
+        w.detach_stream()
+        stream.seek(0)
+        dec = await BitmapDecoder.create_async(stream)
+        bmp = await dec.get_software_bitmap_async(BitmapPixelFormat.BGRA8, BitmapAlphaMode.PREMULTIPLIED)
+        buf = Buffer(bmp.pixel_width * bmp.pixel_height * 4)
+        bmp.copy_to_buffer(buf)
+        return bytes(memoryview(buf)[: buf.length]), bmp.pixel_width, bmp.pixel_height
+
+    bgra, width, height = asyncio.run(go())
+    return Frame(bgra, width, height)
+
+
+def clip_frames(path, times: list[float]) -> list[Frame]:
+    """Frames of a video clip (mp4) at the given seconds, decoded by Windows itself, held in memory only:
+    the calibration check reads your own recordings without saving any picture of them. Video is lossy, so the
+    check's thresholds must tolerate compression. Needs winrt-Windows.Media.Editing (requirements-cv.txt)."""
+    import asyncio
+    from datetime import timedelta
+    from pathlib import Path
+
+    try:
+        from winrt.windows.media.editing import MediaClip, MediaComposition, VideoFramePrecision
+        from winrt.windows.storage import StorageFile
+        from winrt.windows.storage.streams import Buffer, InputStreamOptions
+    except ImportError as ex:
+        raise RuntimeError("reading clips needs winrt-Windows.Media.Editing and winrt-Windows.Storage: "
+                           "pip install -r requirements-cv.txt") from ex
+
+    async def go():
+        f = await StorageFile.get_file_from_path_async(str(Path(path).resolve()))
+        clip = await MediaClip.create_from_file_async(f)
+        p = clip.get_video_encoding_properties()
+        comp = MediaComposition()
+        comp.clips.append(clip)
+        dur = clip.original_duration.total_seconds() if hasattr(clip.original_duration, "total_seconds") else None
+        out = []
+        for t in times:
+            if dur is not None and t > dur:
+                raise RuntimeError(f"{Path(path).name} is {dur:.1f} s long; no frame at {t} s")
+            s = await comp.get_thumbnail_async(timedelta(seconds=t), p.width, p.height, VideoFramePrecision.NEAREST_FRAME)
+            buf = Buffer(int(s.size))
+            buf = await s.read_async(buf, int(s.size), InputStreamOptions.NONE)
+            out.append(bytes(memoryview(buf)[: buf.length]))
+        return out
+
+    return [_decode(b) for b in asyncio.run(go())]

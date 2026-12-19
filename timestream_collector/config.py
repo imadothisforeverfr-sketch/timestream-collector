@@ -14,7 +14,9 @@ DEFAULTS: dict = {
     # optional: your own player ID, only to CHECK files in imports\ (it is never written anywhere)
     "own_uid": "",
     "local_cv": {"my_name": "", "default_hero": None, "window_title": "Marvel Rivals",
-                 "interval_sec": 2.0, "clear_frames": 3, "cooldown_sec": 20.0,
+                 # a poll costs ~20 ms mid-match (top-band OCR), so 1 s is cheap; 0.25 s once the end banner shows
+                 "interval_sec": 1.0, "fast_interval_sec": 0.25, "clear_frames": 3, "cooldown_sec": 20.0,
+                 "triage_band": [0.0, 0.0, 1.0, 0.4], "full_ocr_every": 15,
                  # 2.0.2 in-match events (kill feed, ult ring, minimap, proficiency screen): off until checked live
                  "live": {"enabled": False}},
     # opt-in MarvelRivalsAPI.com lookups of YOUR post-match history (needs api_key + own_uid)

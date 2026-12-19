@@ -1,4 +1,4 @@
-"""Command line: --sample, --once, --watch, --status, --validate."""
+"""Command line: --sample, --once, --watch, --status, --validate, --calibrate, --calibration-check."""
 from __future__ import annotations
 
 import argparse
@@ -49,11 +49,18 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--watch", action="store_true", help="run the adapters every few seconds")
     g.add_argument("--status", action="store_true", help="list waiting / done / rejected files")
     g.add_argument("--validate", metavar="FILE", help="check a JSON file against the contract without sending it")
+    g.add_argument("--calibrate", action="store_true",
+                   help="in-match reading: measure calibration\\profiles\\<profile>\\mid_match_ref.png (writes nothing to the inbox)")
+    g.add_argument("--calibration-check", action="store_true",
+                   help="in-match reading: dry run on the profile's checks\\*.png frames; live events need this to pass")
     ap.add_argument("--inbox", type=Path, help=r"inbox folder (default %%AppData%%\Timestream\inbox)")
     ap.add_argument("--adapter", action="append", choices=sorted(REGISTRY), help="adapter(s) to run (default manual_import)")
     ap.add_argument("--interval", type=float, help="seconds between --watch polls (default: local_cv.interval_sec)")
+    ap.add_argument("--timing", action="store_true", help="with --watch: print what each poll cost (grab, OCR, in-match reading)")
     ap.add_argument("--image", type=Path, help="local_cv: read this saved screenshot instead of the screen")
     ap.add_argument("--config", type=Path, help="settings file (default collector.json)")
+    ap.add_argument("--profile", help="calibration profile <width>x<height>@<scale>, e.g. 1920x1080@100 (default: the game window's)")
+    ap.add_argument("--out", type=Path, help="calibration crops and dry-run files (default out\\ here; never the inbox)")
     ap.add_argument("--state", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--max-polls", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--version", action="version", version=__version__)
@@ -68,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
             doc = json.loads(Path(a.validate).read_text(encoding="utf-8-sig"))
             contract.validate(compat.apply(doc, prof), modes=prof.modes, kinds=prof.kinds)
             print("ok")
+        elif a.calibrate or a.calibration_check:
+            return calibration_cmd(a, cfg)
         elif a.status:
             print(json.dumps(status(a.inbox, state), indent=2))
         else:
@@ -88,13 +97,8 @@ def main(argv: list[str] | None = None) -> int:
                 interval = a.interval if a.interval is not None else float(cfg["local_cv"]["interval_sec"])
                 active = [x.name for x in router.adapters if x.name != "external_adapter" or router.api_on]
                 print(f"watching with {', '.join(active)} every {interval:g}s (Ctrl+C to stop)")
-                n = 0
                 try:
-                    while a.max_polls is None or n < a.max_polls:
-                        router.run()
-                        n += 1
-                        if a.max_polls is None or n < a.max_polls:
-                            time.sleep(interval)
+                    watch(router, interval, max_polls=a.max_polls, timing=a.timing)
                 finally:
                     router.flush()   # held screen reads are sent, not lost
     except KeyboardInterrupt:
@@ -102,7 +106,69 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError as ex:
         print(f"error: {ex.name or ex} isn't installed; for local_cv run: .venv\\Scripts\\python -m pip install -r requirements-cv.txt", file=sys.stderr)
         return 1
-    except (contract.ContractError, inbox.InboxError, ValueError, OSError, RuntimeError) as ex:
+    except (contract.ContractError, inbox.InboxError, ValueError, OSError, RuntimeError) as ex:   # CalibrationError too
         print(f"error: {ex}", file=sys.stderr)
         return 1
     return 0
+
+
+def watch(router, interval: float, max_polls: int | None = None, stop=None, timing: bool = False) -> int:
+    """Poll every `interval` seconds, counted from the START of each poll (a slow poll doesn't push the next one
+    back), or sooner when an adapter asks (local_cv once the end-of-match banner / scoreboard is up)."""
+    n = 0
+    while max_polls is None or n < max_polls:
+        t0 = time.monotonic()
+        router.run()
+        n += 1
+        if timing:
+            for x in router.adapters:
+                if getattr(x, "timing", None):
+                    print(f"[timing] {x.name}: " + ", ".join(f"{k} {v:.0f} ms" for k, v in x.timing.items())
+                          + f", poll {1000 * (time.monotonic() - t0):.0f} ms", file=sys.stderr)
+        if (stop and stop()) or (max_polls is not None and n >= max_polls):
+            break
+        wait = min([interval] + [d for x in router.adapters
+                                 if (d := (getattr(x, "next_delay", None) or (lambda: None))()) is not None])
+        time.sleep(max(0.0, wait - (time.monotonic() - t0)))
+    return n
+
+
+def calibration_cmd(a, cfg: dict, ocr=None) -> int:
+    """--calibrate / --calibration-check. Prints a JSON report; exit 1 when the check fails."""
+    from .local_cv import calibration, live
+    lc = {**live.DEFAULTS, **(cfg["local_cv"].get("live") or {})}
+    base = calibration.root(lc)
+    key = a.profile or (lc["profile"] if lc["profile"] not in (None, "", "auto") else None)
+    if not key:
+        from .local_cv import capture
+        rect = capture.find_window(cfg["local_cv"]["window_title"])
+        if not rect:
+            raise calibration.CalibrationError("give --profile <width>x<height>@<scale> (the game window isn't open to read it from)")
+        key, note = calibration.resolve_key(base, rect[2], rect[3], capture.window_scale())
+        if note:
+            print(note, file=sys.stderr)
+    prof = calibration.Profile(base, key)
+    if not prof.cal_path.exists():
+        prof.save(calibration.template(key))
+        (prof.dir / "portraits").mkdir(exist_ok=True)
+        (prof.dir / "checks").mkdir(exist_ok=True)
+        print(f"made {prof.dir} (calibration.json, portraits\\, checks\\)", file=sys.stderr)
+    if ocr is None:
+        try:
+            from .local_cv.ocr import WinOcr
+            ocr = WinOcr()
+        except (ImportError, RuntimeError) as ex:
+            if a.calibration_check:
+                raise
+            print(f"[calibrate] {ex}: kill-feed text not measured", file=sys.stderr)
+    me = cfg["local_cv"].get("my_name") or ""
+    if a.calibrate:
+        rep = calibration.calibrate(base, key, ocr, me, a.out)
+        print(json.dumps(rep, indent=2))
+        return 0
+    rep = calibration.check(base, key, ocr, me, a.out)
+    print(json.dumps(rep, indent=2))
+    print("PASSED: live events may be turned on for " + key if rep["passed"] else "FAILED: live events stay off for " + key,
+          file=sys.stderr)
+    return 0 if rep["passed"] else 1
+

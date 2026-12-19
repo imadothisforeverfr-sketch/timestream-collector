@@ -6,3 +6,8 @@ winrt-Windows.Storage.Streams
 winrt-Windows.Globalization
 winrt-Windows.Foundation
 winrt-Windows.Foundation.Collections
+# only for calibration frames read from your own clips (clips.json): Windows' own video decoder
+winrt-Windows.Media.Editing
+winrt-Windows.Media.Core
+winrt-Windows.Media.MediaProperties
+winrt-Windows.Storage

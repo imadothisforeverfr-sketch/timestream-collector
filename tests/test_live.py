@@ -1,5 +1,5 @@
 """2.0.2 contract parts: proficiency rows, fight / kill / death events, killMatrix retired, and local_cv's
-in-match reader (kill feed, ult ring, minimap, proficiency screen). Synthetic frames only. Standard library only."""
+in-match reader (kill feed, ult box and ring, minimap, proficiency screen). Synthetic frames only. Standard library only."""
 from __future__ import annotations
 
 import json
@@ -23,7 +23,11 @@ from timestream_collector.local_cv.capture import Frame  # noqa: E402
 ME = "FixtureMe"
 W, H = 1920, 1080
 FIX = Path(__file__).parent / "fixtures"
-C = live.DEFAULTS
+# an older HUD layout (1080p, ult ring, minimap): the reader's ring and minimap paths still hold for it
+C = {**live.DEFAULTS, "ult_box": None, "minimap_roi": [0.012, 0.025, 0.175, 0.31], "killfeed_roi": [0.70, 0.06, 0.995, 0.34]}
+NEW = live.DEFAULTS                     # the user's HUD: ult % box, no minimap
+ALLY, ENEMY = (95, 52, 130), (125, 18, 2)   # the game's name pills: purple = your team, dark red = the enemy
+WHITE, RED = (245, 245, 245), (220, 60, 60)
 
 
 class Canvas:
@@ -49,6 +53,15 @@ class Canvas:
         x, y = x0 + fx * (x1 - x0), y0 + fy * (y1 - y0)
         self.box(x - 4, y - 4, x + 4, y + 4, C["arrow_rgb"])
 
+    def ult_box(self, ready=True):
+        x0, y0, x1, y1 = live.roi_box(NEW["ult_box"], self.w, self.h)
+        self.box(x0, y0, x1, y1, (191, 131, 3) if ready else (30, 30, 34))
+
+    def highlight(self, y, red_on="right"):
+        """A row with you: white across, the enemy's name red (right = you got the kill, left = they got you)."""
+        self.box(1470, y - 4, 1880, y + 24, WHITE)
+        self.box(*((1700, y + 4, 1840, y + 16) if red_on == "right" else (1480, y + 4, 1620, y + 16)), RED)
+
     def frame(self) -> Frame:
         return Frame(bytes(self.buf), self.w, self.h)
 
@@ -61,12 +74,13 @@ def feed_row(left, right, y, canvas=None, side=None):
     """A kill-feed row in frame pixels: [portrait] left name   [icon]   [portrait] right name."""
     ws = [word(left, 1450, y, 140), word(right, 1700, y, 140)]
     if canvas is not None and side:
-        canvas.box(1450 - 40, y - 6, 1840, y + 26, C["ally_rgb"] if side == "ally" else C["enemy_rgb"])
+        canvas.box(1450 - 40, y - 6, 1840, y + 26, ALLY if side == "ally" else ENEMY)
     return ws
 
 
-def portrait_box(y, gx=1700, h=20):
-    return (int(gx - h * 1.9), int(y - h * 0.45), int(gx - h * 0.2), int(y + h + h * 0.45))
+def portrait_box(y, h=20):
+    """Where the reader looks for the victim's portrait in a row from feed_row (just right of the name)."""
+    return live.portrait_box((1450, y, 1840, y + h), "right", h)
 
 
 def all_keys(o):
@@ -178,9 +192,9 @@ class KillFeed(unittest.TestCase):
         ws = feed_row(ME, "Rival1", 100) + feed_row("Rival2", ME, 140) + feed_row("Rival3", "Teammate1", 180)
         rows = live.read_feed(ws, ME)
         self.assertEqual([r.mine for r in rows], ["kill", "death", None])
-        for r in rows:   # a row keeps no name, only a hash of its text
-            self.assertEqual(set(vars(r)), {"sig", "mine", "side", "other_hero"})
-            self.assertNotIn("Rival", json.dumps(vars(r)))
+        t = live.LiveTracker(ME)
+        t.feed(5, None, ws)
+        self.assertNotIn("Rival", json.dumps(t.events()))   # the row text stays in memory for dedupe, never in events
 
     def test_no_name_set_means_no_own_events(self):
         self.assertEqual([r.mine for r in live.read_feed(feed_row(ME, "Rival1", 100), "")], [None])
@@ -190,14 +204,35 @@ class KillFeed(unittest.TestCase):
         ws = feed_row(ME, "Rival1", 100, cv, "ally") + feed_row("Rival2", "Teammate1", 160, cv, "enemy")
         # the victim's portrait: a pattern you captured once as state\portraits\1011.png
         bx = portrait_box(100)
-        cv.box(bx[0], bx[1], (bx[0] + bx[2]) / 2, bx[3], (250, 250, 250))
-        cv.box((bx[0] + bx[2]) / 2, bx[1], bx[2], bx[3], (10, 10, 10))
+        cv.box(bx[0], bx[1], (bx[0] + bx[2]) / 2, bx[3], (30, 200, 40))
+        cv.box((bx[0] + bx[2]) / 2, bx[1], bx[2], bx[3], (20, 40, 210))
         f = cv.frame()
         pm = live.PortraitMatcher()
         pm.add("1011", f, bx)
         rows = live.read_feed(ws, ME, f, portraits=pm)
         self.assertEqual([(r.mine, r.side, r.other_hero) for r in rows], [("kill", "ally", "1011"), (None, "enemy", None)])
         self.assertIsNone(live.read_feed(ws, ME, f, portraits=live.PortraitMatcher())[0].other_hero)   # no templates
+        cv.box(bx[0], bx[1], bx[2], bx[3], (230, 120, 20))                                             # another hero
+        self.assertIsNone(live.read_feed(ws, ME, cv.frame(), portraits=pm)[0].other_hero)              # not a guess
+
+    def test_highlighted_row_is_yours_without_my_name(self):
+        cv = Canvas()
+        cv.highlight(100, "right")
+        cv.highlight(140, "left")
+        rows = live.read_feed(feed_row("A", "B", 100) + feed_row("C", "D", 140), "", cv.frame())
+        self.assertEqual([(r.mine, r.side, r.highlighted) for r in rows], [("kill", "ally", True), ("death", "enemy", True)])
+        you = rows[0].portraits["you"]
+        self.assertLess(you[2], rows[0].portraits["other"][0])   # your portrait on the killer's side, theirs on the victim's
+
+    def test_highlighted_row_ocr_missed_is_found_by_pixels(self):
+        cv = Canvas()
+        cv.highlight(60, "right")
+        rows = live.read_feed(feed_row("A", "B", 140), "", cv.frame())
+        self.assertEqual([(r.mine, r.text) for r in rows], [("kill", ""), (None, "A|B")])
+
+    def test_team_from_pill_hue(self):
+        for rgb, want in ((ALLY, "ally"), (ENEMY, "enemy"), ((40, 40, 40), None)):
+            self.assertEqual(live.hue_team([rgb] * 10), want)
 
 
 # --------------------------------------------------------------------------- tracker
@@ -210,8 +245,33 @@ class Tracker(unittest.TestCase):
         ev = t.events()
         self.assertEqual([(e["at"], e["type"]) for e in ev], [(0.0, "kill"), (20.0, "kill")])
 
-    def test_ult_ready_then_used(self):
+    def test_ocr_variants_of_one_row_count_once(self):
         t = live.LiveTracker(ME)
+        for s, victim in ((10, "Rival1"), (11, "Rlval1"), (12, "Rival1")):
+            t.feed(s, None, feed_row(ME, victim, 100))
+        self.assertEqual(len([e for e in t.events() if e["type"] == "kill"]), 1)
+        t.feed(13, None, feed_row(ME, "Quokka", 100))   # you again, another victim: a second kill, not a re-read
+        t.feed(14, None, feed_row(ME, "Hela99", 100))
+        self.assertEqual(len([e for e in t.events() if e["type"] == "kill"]), 3)
+
+    def test_pixel_only_rows_count_once(self):
+        t = live.LiveTracker(ME)
+        for s in range(10, 15):
+            cv = Canvas()
+            cv.highlight(60, "right")
+            t.feed(s, cv.frame(), feed_row(ME, "Rival1", 60) if s == 10 else None)
+        self.assertEqual([e["type"] for e in t.events()], ["kill"])
+
+    def test_ult_box_ready_then_used(self):
+        t = live.LiveTracker(ME)
+        for s, ready in ((0, False), (1, True), (2, True), (3, True), (4, False), (5, False)):
+            cv = Canvas()
+            cv.ult_box(ready)
+            t.feed(s, cv.frame())
+        self.assertEqual([(e["at"], e["data"]["state"]) for e in t.events() if e["type"] == "ult"], [(2.0, "ready"), (4.0, "used")])
+
+    def test_ult_ready_then_used(self):
+        t = live.LiveTracker(ME, C)
         for s, lit in ((0, False), (2, True), (4, True), (6, True), (8, False), (10, False)):
             cv = Canvas()
             cv.ult(lit)
@@ -220,7 +280,7 @@ class Tracker(unittest.TestCase):
         self.assertEqual(ult, [(4.0, "ready"), (8.0, "used")])
 
     def test_one_lit_frame_is_not_ready(self):
-        t = live.LiveTracker(ME)
+        t = live.LiveTracker(ME, C)
         for s, lit in ((0, True), (2, False)):
             cv = Canvas()
             cv.ult(lit)
@@ -228,7 +288,7 @@ class Tracker(unittest.TestCase):
         self.assertEqual(t.events(), [])
 
     def test_minimap_position_on_events(self):
-        t = live.LiveTracker(ME)
+        t = live.LiveTracker(ME, C)
         for s, (fx, fy) in enumerate([(0.2, 0.3), (0.25, 0.35), (0.7, 0.8)]):
             cv = Canvas()
             cv.arrow(fx, fy)
@@ -239,7 +299,7 @@ class Tracker(unittest.TestCase):
         self.assertAlmostEqual(kill["pos"]["y"], 0.8, delta=0.03)
 
     def test_minimap_that_follows_you_sends_no_positions(self):
-        t = live.LiveTracker(ME)
+        t = live.LiveTracker(ME, C)
         for s in range(4):
             cv = Canvas()
             cv.arrow(0.5, 0.5)
@@ -248,9 +308,9 @@ class Tracker(unittest.TestCase):
 
     def test_fights_from_team_tints(self):
         t = live.LiveTracker(ME)
-        plan = [(30, "Rival1", "ally"), (32, "Rival2", "ally"), (35, "Rival3", "enemy"),   # 2-1: won
-                (80, "Rival4", "enemy"), (83, "Rival5", "enemy"),                          # 0-2: lost
-                (150, "Rival6", "ally"), (152, "Rival7", "enemy")]                         # 1-1: no result, no event
+        plan = [(30, "Rival1", "ally"), (32, "Bravo", "ally"), (35, "Zed", "enemy"),       # 2-1: won
+                (80, "Rival4", "enemy"), (83, "Kilo", "enemy"),                            # 0-2: lost
+                (150, "Rival6", "ally"), (152, "Mango", "enemy")]                          # 1-1: no result, no event
         for s, victim, side in plan:
             t.feed(s, _tinted(side), feed_row("Somebody", victim, 100))
         fights = [(e["at"], e["data"]["end"], e["data"]["result"]) for e in t.events() if e["type"] == "fight"]
@@ -344,7 +404,8 @@ class AdapterLive(unittest.TestCase):
         add(6, score)
         add(7, score)
         clock = iter(range(100, 200, 2))
-        cfg = {"local_cv": {"my_name": ME, "clear_frames": 2, "cooldown_sec": 3, "live": {"enabled": True}}}
+        cfg = {"local_cv": {"my_name": ME, "clear_frames": 2, "cooldown_sec": 3, "live": {"enabled": True, "require_check": False,
+                                                                                         **{k: C[k] for k in ("ult_box", "minimap_roi", "killfeed_roi")}}}}
         a = LocalCV(cfg, state_dir=self.state, frames=iter(frames), ocr=Words(tags), clock=lambda: next(clock))
         led = Ledger(self.state)
         sent = sum(run_adapters([a], self.box, compat.LEGACY, led) for _ in range(len(frames)))

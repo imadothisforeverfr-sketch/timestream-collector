@@ -14,3 +14,8 @@ inbox/
 # your settings (in-game name, own_uid) and the collector's own state
 collector.json
 state/
+# calibration pictures can show your in-game name: they stay on this PC (only calibration\README.md is kept)
+calibration/*
+!calibration/README.md
+# calibration crops and dry-run files
+out/

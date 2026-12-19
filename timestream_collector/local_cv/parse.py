@@ -21,6 +21,7 @@ from typing import Any
 
 NAMES = json.loads((Path(__file__).with_name("game_names.json")).read_text(encoding="utf-8"))
 MARKERS = ("MEDALS", "FINAL HITS")
+HILITE_MIN, HILITE_LEAD = 0.3, 0.15   # measured: your row 0.81 (lilac), every other row <= 0.10
 
 # header word -> stat field (checked in this order; DAMAGE alone is damage dealt)
 HEADERS = (
@@ -187,7 +188,10 @@ def result_from_strip(rgb: tuple[int, int, int] | None) -> str | None:
 
 
 def parse(words: list[Word | dict], width: int, height: int, my_name: str = "",
-          strip_rgb: tuple[int, int, int] | None = None, default_hero: str | None = None) -> Reading:
+          strip_rgb: tuple[int, int, int] | None = None, default_hero: str | None = None,
+          row_hilite=None) -> Reading:
+    """`row_hilite(line) -> 0..1`: how strongly a player row shows the game's own-row highlight (gold numbers);
+    used to find your row when my_name is not set or not read (stylized names OCR badly)."""
     ws = [w if isinstance(w, Word) else Word.of(w) for w in words]
     rd = Reading()
     upper = " ".join(w.text.upper() for w in ws)
@@ -242,16 +246,20 @@ def parse(words: list[Word | dict], width: int, height: int, my_name: str = "",
         rd.note = "couldn't find the player rows"
         return rd
 
-    # your row: the one with your in-game name
-    if not my_name:
-        rd.note = "set my_name in local_cv.json so your own row can be found"
-        return rd
-    scored = sorted(((_name_match(ln, my_name), ln, tk) for ln, tk in rows), key=lambda x: -x[0])
-    score, mine, toks = scored[0]
-    if score < 0.75:
-        rd.note = "your name wasn't found on the scoreboard"
-        return rd
-    rd.confidence["row"] = round(score, 2)
+    # your row: the one with your in-game name, else the one the game highlights (gold numbers)
+    scored = sorted(((_name_match(ln, my_name), ln, tk) for ln, tk in rows), key=lambda x: -x[0]) if my_name else []
+    if scored and scored[0][0] >= 0.75:
+        score, mine, toks = scored[0]
+        rd.confidence["row"] = round(score, 2)
+    else:
+        hs = sorted(((row_hilite(ln), ln, tk) for ln, tk in rows), key=lambda x: -x[0]) if row_hilite else []
+        if hs and hs[0][0] >= HILITE_MIN and hs[0][0] - (hs[1][0] if len(hs) > 1 else 0.0) >= HILITE_LEAD:
+            _s, mine, toks = hs[0]
+            rd.confidence["row"] = 0.8
+        else:
+            rd.note = ("your name wasn't found on the scoreboard" if my_name else
+                       "set my_name in local_cv.json so your own row can be found") + " (and no highlighted row was clear)"
+            return rd
 
     # header: words between 0.4 and 4.5 row-heights above the first player row
     med_h = median(w.h for w in ws) or 1

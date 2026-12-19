@@ -25,6 +25,7 @@ class WinOcr:
             raise OcrUnavailable("No Windows text-recognition language is installed "
                                  "(Settings > Time & language > Language & region > add one with text recognition).")
         self.max_dim = int(OcrEngine.max_image_dimension)
+        self._loop = asyncio.new_event_loop()   # one loop for the run (asyncio.run made and closed one per frame)
 
     def read(self, bgra: bytes, width: int, height: int) -> list[Word]:
         """Words with boxes in the given picture's pixels. Pictures over the engine's limit are halved first."""
@@ -36,13 +37,20 @@ class WinOcr:
         w = self._dw()
         w.write_bytes(bgra)
         bmp = self._sb.create_copy_from_buffer(w.detach_buffer(), self._fmt.BGRA8, width, height, self._alpha.PREMULTIPLIED)
-        res = asyncio.run(_recognize(self.engine, bmp))
+        res = self._loop.run_until_complete(_recognize(self.engine, bmp))
         out = []
         for line in res.lines:
             for word in line.words:
                 b = word.bounding_rect
                 out.append(Word(word.text, b.x * scale, b.y * scale, b.width * scale, b.height * scale))
         return out
+
+    def read_box(self, frame, box: tuple[int, int, int, int], k: int = 1) -> list[Word]:
+        """OCR one region of a frame (k = 2 enlarges it first); word boxes come back in frame pixels."""
+        from .capture import crop
+        c = crop(frame, box, k)
+        x0, y0 = max(0, box[0]), max(0, box[1])
+        return [Word(w.text, w.x / k + x0, w.y / k + y0, w.w / k, w.h / k) for w in self.read(c.bgra, c.width, c.height)]
 
 
 async def _recognize(engine, bmp):

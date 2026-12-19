@@ -37,12 +37,14 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
 | Command | What it does |
 |---|---|
 | `--sample` | one valid test file to the inbox |
-| `--watch` | run `external_adapter` (if on) → `manual_import` → `local_cv` every `interval_sec` until Ctrl+C |
+| `--watch` | run `external_adapter` (if on) → `manual_import` → `local_cv` every `interval_sec` (1 s; 0.25 s once the scoreboard is up) until Ctrl+C |
+| `--watch --timing` | the same, printing each poll's cost (grab, OCR band / full / kill feed, live) |
 | `--once` | run the adapters once (default `external_adapter` (if on) + `manual_import`) |
 | `--once --image shot.png` | read one saved scoreboard screenshot instead of the screen |
 | `--status` | files waiting, in `done\`, in `rejected\`, `.tmp` leftovers, and the collector's own drafts / rejects |
 | `--validate FILE` | check a JSON file against the contract without sending it |
 | `--inbox PATH` | another inbox folder (created if missing) |
+| `--calibrate` / `--calibration-check` | in-match reading: measure the reference / dry run on unseen frames (`--profile`, `--out`) |
 | `--adapter NAME` | `local_cv`, `manual_import`, `external_adapter` (repeatable) |
 | `--config PATH` | another settings file |
 
@@ -54,6 +56,13 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
   screen. Columns come from the header (DAMAGE, HEALING, DAMAGE BLOCKED, FINAL HITS); if the header can't be
   read, the usual order is assumed and the file is flagged for review. The result comes from VICTORY / DEFEAT,
   or from the strip down the left edge (gold = win, blue = loss).
+- Speed: one screen grabber kept open, one OCR event loop; mid-match only the top 40 % of the window is OCR'd
+  (kill feed, end banner, scoreboard header) and the whole frame only when a trigger word shows (MEDALS, FINAL HITS,
+  VICTORY, DEFEAT, DRAW, PROFICIENCY), while the scoreboard stays up, or every 15th poll. Measured on a
+  1680x1050 window: a mid-match poll 41.6 ms → 16.2 ms; scoreboard showing → file written 3.0 s → 1.0 s (median).
+- Your row: the one with `local_cv.my_name`, else the one the game highlights (lighter lilac background, or gold
+  numbers). On a lossy screenshot Windows OCR could not read the highlighted row's orange numbers at all; that
+  gives a draft, never someone else's row.
 - Only **your** row is used. Other players' names and numbers help find the columns and are then dropped:
   no lobby, no names (not even yours), no player IDs in the file.
 - States: IDLE → MATCH_END_BANNER → SCOREBOARD_STABLE → CONSENSUS_LOCKED (two frames agree) → EMIT_READY →
@@ -66,24 +75,38 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
   there). Heroes are portraits on the scoreboard, so if no hero name is written in your row set
   `local_cv.default_hero` to the hero ID you play most; it is flagged for review.
 
-### In-match events (contract 2.0.2, opt-in, not yet checked on a real match)
+### In-match events (contract 2.0.2, opt-in; checked on your own clip and screenshots, not yet on a live match)
 
-Off by default. `"local_cv": {"live": {"enabled": true}}` in `collector.json` turns it on; the same window
-frames then also feed `timestream_collector\local_cv\live.py`, and the next scoreboard file carries:
+Off by default, and it stays off even with `"local_cv": {"live": {"enabled": true}}` until the screen you play
+on (resolution + display scale) has a calibration profile that passed `--calibration-check`: see
+[calibration\README.md](calibration/README.md). Then the same window frames also feed `timestream_collector\local_cv\live.py`, and the next scoreboard file carries:
 
-- **kill / death events** from the kill feed (top right): only rows that show **your** name. Your name on the left
-  = a kill you made (`victimHeroId`), on the right = your death (`killerHeroId`). Hero IDs come from matching the
-  other player's portrait against your own captures in `state\portraits\<heroId>.png` (none ship with this tool;
-  without them the hero is `null`). No name is kept; a row on screen for several frames counts once.
-- **ult events** from your ult charge ring (bottom centre): lit for two frames = `ready`, then dark = `used`.
-- **positions** (`pos` with `"space": "minimap"`) from your own arrow on the minimap, on each of those events.
-  If your arrow never leaves the middle of the minimap (a minimap that follows you), no positions are sent.
-- **fight events** (`fight {end, result}`) from every kill-feed row's team tint: rows under 20 s apart are one
-  fight; more kills for your team = win. Counts only, no names.
-- **proficiency[]** when your hero's proficiency screen is on screen (`LV 12 ... 340 / 400`), sent with the next match.
+- **kill / death events** from the kill feed (top right): rows with **you**, which the game highlights white (the
+  enemy's name in them is red: on the right = a kill you made, `victimHeroId`; on the left = your death,
+  `killerHeroId`), or rows naming `my_name`. A highlighted row OCR misses is found by its white alone. Hero IDs come
+  from matching the other player's portrait (colour histogram) against your own crops in the profile's
+  `portraits\` (none ship with this tool; without them the hero is `null`). No name is kept; a row on screen for
+  several frames counts once (OCR variants of one row too; two kills by one player differ in the victim).
+- **ult events** from the ult % box (bottom right; it turns yellow when ready; older HUDs: the ring): ready for
+  two frames = `ready`, then not = `used`.
+- **positions** (`pos` with `"space": "minimap"`) only on HUDs with a minimap (`regions.minimap_roi`); the
+  1680x1050 HUD measured has none, so its events carry no position.
+- **fight events** (`fight {end, result}`) from every kill-feed row's team (the killer's name pill: purple = your
+  team, dark red = the enemy): rows under 20 s apart are one fight; more kills for your team = win. Counts only.
+- **proficiency[]** when your hero's proficiency screen is on screen (`LV 12 ... 340 / 400`) and names the hero,
+  sent with the next match. The Missions tab shows the hero only as art: nothing is read there.
 
-Every screen region and colour in `live.DEFAULTS` is a first guess; each can be set under `local_cv.live`
-(`killfeed_roi`, `ult_ring`, `minimap_roi`, `arrow_rgb`, `ally_rgb`, `enemy_rgb`, `level_xp` ...).
+Regions, colours and thresholds come from the profile's `calibration.json`. The scoreboard stays the source of
+truth: in-match detections are events only (each kill / death carries `"hint": {"src": "live_cv", "heroConf": n}`),
+and if they would get a match file refused they are dropped and the match goes without them (`source.liveDropped`).
+
+```powershell
+python collector.py --calibrate --profile 1680x1050@100
+```
+```powershell
+python collector.py --calibration-check --profile 1680x1050@100
+```
+Both write only to `calibration\` and `out\` (`--out` picks another folder; the inbox is refused).
 
 ## Your match history from MarvelRivalsAPI.com (`external_adapter`, opt-in)
 
