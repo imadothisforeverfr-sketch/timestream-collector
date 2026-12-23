@@ -1,8 +1,8 @@
 # Timestream Collector: handoff
 
-## START HERE (2026-12-23: v0.9.1, public on GitHub, installed from inside Timestream)
+## START HERE (2026-12-23: v0.9.2, public on GitHub, installed from inside Timestream)
 
-**New in 0.9.2** (on master, not pushed or published yet):
+**New in 0.9.2** (published 2026-12-23):
 - `me.heroSeconds` (`MatchTracker._seconds`): seconds per hero, only when at least 60 s were seen and no more than half is unknown. Needs Timestream 3.0.2 to be used; older ones ignore it.
 - The killer's picture is searched 12 units to both sides (`feed.BY_SLACK`), because its place comes from where OCR saw the name begin. Measured on the 123 packed pictures moved by 8:
   28 found before, 123 now, and no more wrong names than before (1 of 123 with the hero left out of the set).
