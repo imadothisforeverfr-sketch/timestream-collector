@@ -2,8 +2,9 @@
 scoreboard, and a window of it, half as big, in the kill feed. This compares a picture with labelled ones by
 normalized correlation, a few pixels either way.
 
-The labelled pictures are YOUR captures (calibration\\art\\strip\\<hero>.<n>.png and art\\feed\\<hero>.<n>.png,
-git-ignored; none ship with this tool): pixels of the game's hero art, no names. Skins change the art, so a hero can
+A set of labelled pictures comes with the tool (data\\heroart.npz, made by tools\\pack_art.py); your own captures
+(calibration\\art\\strip\\<hero>.<n>.png and art\\feed\\<hero>.<n>.png, git-ignored) are used instead when you have
+them: pixels of the game's hero art, no names. Skins change the art, so a hero can
 have many. A picture nothing matches clearly is None, never a guess, and the live reader keeps its art in
 state\\unknown_art\\ so it can be labelled once."""
 from __future__ import annotations
@@ -70,6 +71,13 @@ class HeroArt:
                 if hid:
                     fr = pngio.read(f)
                     self.add(kind, hid, np.frombuffer(fr.bgra, np.uint8).reshape(fr.height, fr.width, 4)[..., :3])
+
+    def add_packed(self, file: Path) -> None:
+        """The set that comes with the tool."""
+        with np.load(file) as z:
+            for kind in ("strip", "feed"):
+                for hid, a in zip(z[kind + "_ids"].tolist(), z[kind]):
+                    self.add(kind, hid, a)
 
     def add(self, kind: str, hid: str, bgr: np.ndarray) -> None:
         if kind == "strip":

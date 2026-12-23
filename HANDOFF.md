@@ -1,6 +1,16 @@
 # Timestream Collector: handoff
 
-## START HERE (2026-12-23: v0.8.1, committed locally, not on GitHub yet)
+## START HERE (2026-12-23: v0.9.0, public on GitHub, installed from inside Timestream)
+
+- **Repo:** https://github.com/imadothisforeverfr-sketch/timestream-collector (public). The newest release's `Timestream-Collector-win64.zip`
+  is what Timestream's "Install the collector" button downloads (its `src/Install206.cs` checks name, size and SHA-256, and updates daily).
+- **To release:** bump `timestream_collector/__init__.py`, run the tests, `.venv\Scripts\python tools\package.py`, commit, push, then
+  `gh release create v<version> dist\Timestream-Collector-win64.zip`. The asset name must stay the same; the tag is the version the app compares.
+- **What a new user gets:** its own Python, `data\heroart.npz` (55 heroes) and one measured layout, made by `tools\pack_art.py` from
+  `calibration\`. LOOK at new pictures before packing: three held bits of player names on 2026-12-23 (`SKIP` / `BLANK` there).
+- **Front page:** `README.md`; everything technical is in `docs\TECHNICAL.md`.
+
+### Before that (v0.8.1)
 
 **New in 0.8.1 (user: only the record arrived, no fights / review; "make sure it automatically detects the games resolution"):**
 - Why: the game now runs at 2560x1440 and only 1680x1050 had a profile, so in-match reading switched itself off.

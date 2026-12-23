@@ -19,3 +19,4 @@ calibration/*
 !calibration/README.md
 # calibration crops and dry-run files
 out/
+dist/

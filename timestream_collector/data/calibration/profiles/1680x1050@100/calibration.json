@@ -1,0 +1,74 @@
+{
+ "_about": "One screen setup. --calibrate fills 'measured' and the colours; --calibration-check fills 'check'.",
+ "profile": "1680x1050@100",
+ "regions": {
+  "killfeed_roi": [
+   0.76,
+   0.02,
+   0.995,
+   0.175
+  ],
+  "ult_box": [
+   0.893,
+   0.875,
+   0.976,
+   0.965
+  ],
+  "ult_ring": [
+   0.5,
+   0.895,
+   0.032
+  ],
+  "minimap_roi": null
+ },
+ "colours": {
+  "arrow_rgb": [
+   255,
+   214,
+   64
+  ],
+  "arrow_tol": 60,
+  "ult_ready_rgb": [
+   200,
+   140,
+   10
+  ],
+  "ult_ready_tol": 60,
+  "ult_lit_min": 170
+ },
+ "thresholds": {
+  "ult_box_ready": 0.2,
+  "ult_box_used": 0.04,
+  "ult_ready_fill": 0.92,
+  "ult_used_fill": 0.2,
+  "highlight_min": 0.1,
+  "feed_same_text": 0.6,
+  "portrait_min_conf": 0.6,
+  "portrait_min_margin": 0.15,
+  "portrait_other_floor": 0.45,
+  "name_match": 0.75
+ },
+ "marks": {
+  "arrow_at": null,
+  "ult_state": "empty"
+ },
+ "level_xp": null,
+ "measured": {
+  "at": "2026-12-18T20:22:49-05:00",
+  "ref_sha1": "38663379618814eec26e8b66895bfc1734ca68c2",
+  "version": "0.5.0",
+  "arrow": null,
+  "ult": {
+   "box_ready_share": 0.0,
+   "ready_at": 0.2
+  },
+  "killfeed_rows": 0
+ },
+ "check": {
+  "passed": true,
+  "at": "2026-12-22T19:56:15-05:00",
+  "frames": 10,
+  "version": "0.7.0",
+  "ref_sha1": "38663379618814eec26e8b66895bfc1734ca68c2"
+ }
+}

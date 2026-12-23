@@ -188,7 +188,7 @@ class LocalCV:
             self.tracker = self._tracker(me, self.live_cfg, self._portraits())
             return
         from ..local_cv import calibration, capture
-        key, base, size = self.live_cfg["profile"], calibration.root(self.live_cfg), (frame.width, frame.height)
+        key, base, size = self.live_cfg["profile"], calibration.live_root(self.live_cfg), (frame.width, frame.height)
         if size == self._no_size:
             return
         auto = key in (None, "", "auto")
@@ -214,7 +214,7 @@ class LocalCV:
     def _resize_tracker(self, frame) -> None:
         """The game's window changed size mid-session: new places on the screen, everything seen so far is kept."""
         from ..local_cv import calibration, capture
-        base, size = calibration.root(self.live_cfg), (frame.width, frame.height)
+        base, size = calibration.live_root(self.live_cfg), (frame.width, frame.height)
         key, _note = calibration.resolve_key(base, *size, capture.window_scale())
         s, _pm, _why = calibration.live_settings(base, key)
         if s is None:
@@ -232,12 +232,14 @@ class LocalCV:
 
     @property
     def art(self):
-        """Your labelled hero pictures, calibration\\art\\ (none ship with this tool; without them heroes stay unknown)."""
+        """Your labelled hero pictures, calibration\\art\\ ; without any, the set that comes with the tool."""
         if self._art is None:
             from ..local_cv import calibration, heroart
             root = Path(self.live_cfg.get("calibration_dir") or calibration.root(self.live_cfg)) / "art"
             self._art = heroart.HeroArt.load(root, lambda n: (hero_by_id(n) or calibration._hero_exact(n) or {}).get("id"))
             self._art.add_from(self.state_dir / "learned_art", lambda n: n if hero_by_id(n) else None)
+            if not self.live_cfg.get("calibration_dir") and not any((root / "strip").glob("*.png")):
+                self._art.add_packed(calibration.DATA / "heroart.npz")
         return self._art
 
     def _portraits(self) -> live.PortraitMatcher:   # noqa: C901

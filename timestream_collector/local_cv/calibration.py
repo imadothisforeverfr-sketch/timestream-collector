@@ -39,6 +39,7 @@ from .parse import NAMES, Word, find_hero, hero_by_id
 
 REF = "mid_match_ref.png"
 CAL = "calibration.json"
+DATA = ROOT / "timestream_collector" / "data"      # what comes with the tool: hero pictures, one measured layout
 KEY_RE = re.compile(r"^(\d{3,5})x(\d{3,5})@(\d{2,3})$")
 DRYRUN_NAME = "collector-selftest-calibration"   # "selftest": Timestream never saves it, even if it reached an inbox
 ARROW_TOL_XY = 0.05
@@ -55,6 +56,14 @@ def profile_key(width: int, height: int, scale: int | None) -> str:
 def root(live_cfg: dict | None = None) -> Path:
     d = (live_cfg or {}).get("calibration_dir")
     return Path(d) if d else ROOT / "calibration"
+
+
+def live_root(live_cfg: dict | None = None) -> Path:
+    """Where live reading takes its layout from: your own calibration, else the one that comes with the tool."""
+    mine = root(live_cfg)
+    if (live_cfg or {}).get("calibration_dir") or any((mine / "profiles").glob(f"*/{CAL}")):
+        return mine
+    return DATA / "calibration"
 
 
 REGION_KEYS = ("killfeed_roi", "ult_box", "ult_ring", "minimap_roi")
