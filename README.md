@@ -2,7 +2,7 @@
 
 **Your Marvel Rivals matches, saved by themselves.** The collector reads your screen while you play and hands each finished match to [Timestream](https://github.com/imadothisforeverfr-sketch/timestream), the free companion app for your games, hero guides and rank goal.
 
-[**⬇ Get Timestream**](https://github.com/imadothisforeverfr-sketch/timestream/releases/latest) · [Install](#install) · [How it works](#how-it-works) · [What it reads](#what-it-reads) · [Privacy](#privacy-and-the-game) · [Problems?](#problems)
+[**⬇ Get Timestream**](https://github.com/imadothisforeverfr-sketch/timestream/releases/latest) · [Install](#install) · [How it works](#how-it-works) · [What it reads](#what-it-reads) · [Privacy](#privacy-and-the-game) · [Known issues](#known-issues) · [Problems?](#problems)
 
 It never touches the game: it looks at the picture on your screen, the way recording software does. It is optional, and Timestream works without it.
 
@@ -46,13 +46,18 @@ The two are separate programs that share nothing but that file.
 | Tab scoreboard | your hero, and your numbers so far |
 | End scoreboard | result, map, length, and hero and numbers for all 12 players |
 
-**What to expect**
+## Known issues
+
+Last updated for 0.9.0.
+
 - The end scoreboard is the reliable part. The kill feed isn't complete: in real matches so far it caught between 74 and 84 of every 100 kills. Timestream shows how much was seen.
 - 16:9 and 16:10 screens work. On ultrawide screens kills, fights and ults aren't read.
 - The game has to be in English.
+- If you leave a match before the end scoreboard and didn't open Tab in the last 3 minutes, that match isn't saved.
 - A hero in a new skin can stay unknown until the collector has learned it. It never guesses.
 - In 18v18 only your own row is read.
-- Reading the mode from the loading screen is new. Competitive hasn't been tried in a real match yet.
+- Reading the mode from the loading screen is new. Competitive hasn't been tried in a real match yet. When the mode can't be read, the match says "Other".
+- It is new: so far it has run on very few PCs. If it doesn't work on yours, please [open an issue](https://github.com/imadothisforeverfr-sketch/timestream-collector/issues).
 
 ## Privacy and the game
 
