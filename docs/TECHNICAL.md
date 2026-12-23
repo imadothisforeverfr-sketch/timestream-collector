@@ -70,7 +70,8 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
   the player you watch: that places deaths the kill feed missed. A look with no labelled picture is named by the hero pick screen, Tab or the scoreboard, and learned.
 - **Ultrawide**: the picture is turned into a 16:9 one first (`capture.widescreen`): the middle, plus the corners of the window when the HUD sits there.
 - **No end scoreboard seen:** the line-up screen gives result, map and length, the last Tab scoreboard (at most 3 minutes before the end) your numbers,
-  plus your kills and deaths seen after it; the file is marked `needs_review`. Without a late look at Tab the match goes without your numbers, when your own HUD was watched for at least two minutes up to the end; else nothing is sent.
+  plus your kills and deaths seen after it; the file is marked `needs_review`. Without a late look at Tab the match goes without your numbers, when your own HUD was watched for at least two minutes up to the end; else nothing is sent. (Timestream lists a match only with kills, deaths, assists and a length.)
+- **A length the game never showed** is worked out from the match ID, which holds the time the match was made (`board.length_from_id`); the file is marked `needs_review`.
 - **What it doesn't read:** the scoreboard layout of seasons before September 2026.
 - Windows OCR reads the rest. It's the end-of-match scoreboard when **MEDALS** and **FINAL HITS** are both on
   screen. Columns come from the header (DAMAGE, HEALING, DAMAGE BLOCKED, FINAL HITS); if the header can't be

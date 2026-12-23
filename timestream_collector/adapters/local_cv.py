@@ -670,8 +670,13 @@ class LocalCV:
         when = left if left is not None else end.first if end else now
         if end or left is not None:
             extra["ended_at"] = datetime.now().astimezone() - timedelta(seconds=max(0.0, now - when))
-        from ..local_cv.board import from_match_id, lobby, role_of
+        from ..local_cv.board import from_match_id, length_from_id, lobby, role_of
         id_map, id_mode = from_match_id(r.match_id)
+        if not r.duration_sec:                   # closed before the length was up
+            r.duration_sec = length_from_id(r.match_id, when, len(getattr(self.tracker, "rounds", ())))
+            if r.duration_sec:
+                r.confidence["durationSec"] = 0.5
+                em.confidence, em.needs_review = score(r, em.frames)[0], True
         old = self._old_screen(r, when)
         if not r.mode_text:                      # the loading screen says it, and so does the number of the map in the match ID
             m = None if old else self._card_mode(card, when, r.duration_sec)

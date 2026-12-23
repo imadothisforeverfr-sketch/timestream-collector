@@ -299,6 +299,19 @@ def from_match_id(mid: str | None) -> tuple[str | None, str | None]:
     return None, None
 
 
+def length_from_id(mid: str | None, end: float, rounds: int = 0) -> int | None:
+    """Roughly how long the match that ended at `end` was, when the game never showed it: the match ID says when it was made,
+    and loading and hero pick take the same time every match (116 past games: 86-99 s in Quick Play; on Domination maps about 162,
+    or 221 with a third round; in Competitive about 298, more when both teams attack twice)."""
+    where, mode = from_match_id(mid)
+    if mode is None:
+        return None
+    dom = where in NAMES["domination"]
+    before = 298 if mode == "Competitive" else (221 if rounds >= 2 else 162) if dom else 95
+    n = round(end - int(mid.split("_")[1]) - before)
+    return n if 60 <= n <= 2400 else None
+
+
 def read_match_id(frame, ocr, now: float | None = None) -> str | None:
     px, s = pixels(frame), scale(frame)
     a = px[int(frame.height - 24 * s):frame.height - 1, 0:int(560 * s)]

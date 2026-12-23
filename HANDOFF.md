@@ -1,9 +1,24 @@
 # Timestream Collector: handoff
 
-## START HERE (2026-12-23: v0.9.0, public on GitHub, installed from inside Timestream)
+## START HERE (2026-12-23: v0.9.1, public on GitHub, installed from inside Timestream)
+
+**New in 0.9.1** (from comparing eight games with both sites, one lost game watched live, and the log of a player on 3440x1440):
+- **Your hero from the HUD** (`board.read_hud`, about 2 ms a poll): the picture at the bottom left matches the kill feed's drawings at 1.25 times the size, always in
+  the same place (0.55-0.82, anything else <= 0.41). `me.heroIds` = longest played first. Before, the hero on the end scoreboard (the last one) came first.
+- **Dead** = the HUD moves (1.35 times, other place) and shows the player you watch. Your own HUD stays up about 4 s after a death. `MatchTracker._deaths` joins that
+  with the kill feed: rows on an earlier hero, deaths nobody saw, and never more than the scoreboard counts.
+- **New looks** (`_new_look`, `_settle_looks`): named by the hero pick screen, Tab or the end scoreboard, kept in `state\learned_art\feed`.
+- **Lost games:** the board shows for 3 s, often before DEFEAT is up, and "result is missing" made it a draft. Now `mvp_result` (MVP / SVP marks) and
+  `_finish` (the next screens, up to 40 s for the length, 75 s for the result) complete it.
+- **Match ID -> map and mode** (`from_match_id`, `mapIds` in `game_names.json`): third part = map number + 3 digits; one number per map in Quick Play, another in
+  Competitive. Checked on 115 past games, no exception. Missing numbers: Competitive for Celestial Husk, God Quarry, Royal Palace, Shin-Shibuya, Thebes.
+- **Ultrawide** (`capture.widescreen`): made pictures only. Whether the HUD sits at the edges or in the middle is found from the hero picture. Needs a real 21:9 game.
+- `state\auto.log` lines have the time now, and the last five logs stay.
+- **A length never shown** is worked out from the match ID (`length_from_id`): Timestream lists no game without one.
+- **Tests:** 227. The new code was replayed on pictures and readings of the lost game (result, both heroes, 5 of 5 deaths in the recorded part). Not yet run in a live match.
 
 - **Repo:** https://github.com/imadothisforeverfr-sketch/timestream-collector (public). The newest release's `Timestream-Collector-win64.zip`
-  is what Timestream's "Install the collector" button downloads (its `src/Install206.cs` checks name, size and SHA-256, and updates daily).
+  is what Timestream's "Install the collector" button downloads (its `src/Install206.cs` checks name, size and SHA-256, and looks for a newer one every four hours and after a game).
 - **To release:** bump `timestream_collector/__init__.py`, run the tests, `.venv\Scripts\python tools\package.py`, commit, push, then
   `gh release create v<version> dist\Timestream-Collector-win64.zip`. The asset name must stay the same; the tag is the version the app compares.
 - **What a new user gets:** its own Python, `data\heroart.npz` (55 heroes) and one measured layout, made by `tools\pack_art.py` from

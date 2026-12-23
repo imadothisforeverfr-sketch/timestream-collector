@@ -66,6 +66,14 @@ class MatchId(unittest.TestCase):
         for s in (None, "", "5513818_1798009598_9999216_11001_12", "5513818_1798009598_1101216_11002_12", "a_b"):
             self.assertEqual(f(s), (None, None), s)
 
+    def test_length_when_it_was_never_shown(self):
+        f = bd.length_from_id
+        self.assertEqual(f("5513818_1798009598_1101216_11001_12", 1798010277), 584)      # the game said 578
+        self.assertEqual(f("5517717_1798006425_1317351_11001_11", 1798007145, 1), 558)   # Domination, two rounds: the game said 554
+        self.assertEqual(f("5517717_1798006425_1317351_11001_11", 1798007145, 2), 499)
+        for mid, end in ((None, 1), ("5513818_1798009598_9999216_11001_12", 1798010277), ("5513818_1798009598_1101216_11001_12", 1798020277)):
+            self.assertIsNone(f(mid, end))
+
     def test_no_number_twice_and_every_map_known(self):
         q, c = bd.NAMES["mapIds"]["Quick Play"], bd.NAMES["mapIds"]["Competitive"]
         self.assertFalse(set(q) & set(c))
