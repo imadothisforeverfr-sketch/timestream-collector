@@ -43,6 +43,7 @@ LEFT_SEC = 12.0           # the line-up gone this long without a scoreboard: you
 TAB_OLD_SEC = 180.0       # ... if you looked at Tab this shortly before the end
 AFTER_SENT_SEC = 240.0    # a line-up this soon after a scoreboard belongs to the match just sent
 BLINK_SEC = 8.0           # it shows for 3 s, a splash covers it for 5 s, then it's back: gone this long = closed
+FINISH_SEC = (40.0, 75.0) # the scoreboard can close before the length (or even the result) was up: the next screens have this long to say it
 TAB_EVERY = 3.0           # look for your hero's name on the Tab scoreboard this often
 
 
@@ -70,8 +71,27 @@ class LineUp:
 
     def __init__(self, first: float, seen: float, result: str):
         self.first, self.seen, self.result = first, seen, result
+        self.match_id: str | None = None         # as it was when the big word came up: the next match may load before this is sent
+        self.card: tuple[float, str] | None = None
         self.n = 0
         self.votes: dict[str, Counter] = {}
+
+
+class Pending:
+    """A scoreboard that was read but doesn't say yet who won or how long it took. The game shows it for three seconds, then
+    the MVP, and only then VICTORY / DEFEAT with the map and the length."""
+
+    def __init__(self, em: Emission, end: EndScreen, now: float, match_id: str | None, card):
+        self.em, self.end, self.at, self.match_id, self.card = em, end, now, match_id, card
+
+
+def mvp_result(frame, words: list) -> str | None:
+    """The scoreboard marks the best player of the winners MVP and of the losers SVP, left of their row; your team is on top."""
+    s, votes = min(frame.width / 1920, frame.height / 1080), Counter()
+    for w in (w if isinstance(w, Word) else Word.of(w) for w in words):
+        if norm(w.text) in ("MVP", "SVP") and w.h >= 24 * s and w.cx < frame.width / 2 - 740 * s and abs(w.cy - frame.height / 2) < 300 * s:
+            votes["win" if (norm(w.text) == "MVP") == (w.cy < frame.height / 2) else "loss"] += 1
+    return votes.most_common(1)[0][0] if len(votes) == 1 else None
 
 
 def gold_share(frame, line: list) -> float:
@@ -136,9 +156,12 @@ class LocalCV:
         self._tab: tuple[float, str, dict] | None = None       # the last Tab scoreboard: when, your hero, your line
         self._line: LineUp | None = None                       # the line-up after a match, while no scoreboard was seen
         self._sent_at = float("-inf")
-        self._card: tuple[float, str | None] | None = None      # when the loading screen was up, and the mode on it
+        self._pend: Pending | None = None                      # a scoreboard waiting for its result or length
+        self._card: tuple[float, str] | None = None      # when the loading screen was up, and the mode on it ("" = another mode)
         self._rect: tuple[int, int, int, int] | None = None     # the game's window at the last full poll
         self._full_at: float | None = None
+        self._edge = True                       # ultrawide: the HUD sits at the edges of the window (else in the middle 16:9 part)
+        self._edge_sure = False
         self._hot = False
         self._art = None
         self._said: tuple[float, str | None] = (float("-inf"), None)
@@ -165,6 +188,9 @@ class LocalCV:
         import numpy as np
         from ..local_cv import capture
         left, top, w, h = self._rect
+        if capture.is_wide(w, h):
+            vw = int(round(h * 16 / 9))
+            left, w = left + (w - vw if self._edge else (w - vw) // 2), vw
         s = min(w / 1920, h / 1080)
         bw, bh = min(w, int(560 * s)), min(h, int(230 * s))
         c = capture.grab((left + w - bw, top, bw, bh))
@@ -275,7 +301,32 @@ class LocalCV:
         if self.image:
             return capture.load_image(self.image)
         rect = self._rect = capture.find_window(self.c["window_title"])
-        return capture.grab(rect) if rect else None
+        return self._wide(capture.grab(rect)) if rect else None
+
+    def _wide(self, frame):
+        """21:9 and 32:9: seen as 16:9 from here on. Whether the HUD is at the edges or in the middle shows once your hero's
+        picture is found in one of the two places."""
+        from ..local_cv import board as bd, capture
+        if not capture.is_wide(frame.width, frame.height):
+            return frame
+        out = capture.widescreen(frame, self._edge)
+        if not self._edge_sure:
+            if bd.read_hud(bd.pixels(out), self.art)[0]:
+                self._edge_sure = True
+            else:
+                other = capture.widescreen(frame, not self._edge)
+                if bd.read_hud(bd.pixels(other), self.art)[0]:
+                    self._edge, self._edge_sure, out = not self._edge, True, other
+        return out
+
+    def _info(self, frame) -> dict:
+        """Map, map type and length from the top right (on ultrawide: wherever this screen keeps them)."""
+        from ..local_cv import board as bd, capture
+        info = bd.read_info(frame, self.ocr)
+        raw = getattr(frame, "raw", None)
+        if raw is not None and not info.get("durationSec"):
+            info = {**info, **bd.read_info(capture.widescreen(raw, not self._edge), self.ocr)}
+        return info
 
     def _layout(self, frame) -> bool:
         """Big enough, and a shape the layout was measured for."""
@@ -301,7 +352,8 @@ class LocalCV:
         t = time.perf_counter()
         said = self._said[1] if now - self._said[0] <= SAID_SEC else None
         big = self._end is not None and self._end.big or is_18v18(" ".join(w.text if isinstance(w, Word) else w.get("t", "") for w in words))
-        i, row = bd.read_own18(frame, self.art) if big else bd.read_own(frame, self.art)
+        whole = getattr(frame, "raw", frame)      # the scoreboard is in the middle, sized by the window's height or its width
+        i, row = bd.read_own18(whole, self.art) if big else bd.read_own(whole, self.art)
         ok = row is not None and {"kills", "deaths"} <= set(row.stats) and len(row.stats) >= 5
         if not ok and not r.is_scoreboard:
             r.skip = up and self.machine.state in (STABLE, LOCKED)     # covered for a moment: neither gone nor read
@@ -328,15 +380,15 @@ class LocalCV:
         e.own.append((i, row))
         same = [q for j, q in e.own if j == i]
         if not big and len(e.boards) < BOARD_READS and (len(e.own) >= 2 or self.image):
-            b = bd.read_board(frame, self.art)
+            b = bd.read_board(whole, self.art)
             if b is not None:
                 e.boards.append(b)
-        info = bd.read_info(frame, self.ocr)
+        info = self._info(frame)
         for k in ("map", "mapType", "durationSec"):
             e.vote(k, info.get(k))
         flat = {norm(w.text if isinstance(w, Word) else w.get("t", "")) for w in words}
         e.vote("mode", "Competitive" if flat & {"BAN", "BANS"} else None)
-        e.vote("result", r.result if r.confidence.get("result", 0) >= 0.9 else None)
+        e.vote("result", r.result if r.confidence.get("result", 0) >= 0.9 else mvp_result(frame, words))
         # your line: every frame of it and of the full boards has a vote
         own = bd.merge([bd.Board([q if n == i else bd.Row(0 if n < 6 else 1) for n in range(12)], i) for q in same[-5:]] + [b for b in e.boards if b.own == i])
         me = own.rows[i]
@@ -353,7 +405,8 @@ class LocalCV:
         if r.hero_id:
             h = hero_by_id(r.hero_id) or {}
             r.hero_name, r.role = h.get("name"), h.get("role")
-        r.result = e.best("result") or r.result
+        if e.best("result"):
+            r.result, r.confidence["result"] = e.best("result"), max(0.9, r.confidence.get("result", 0))
         r.map, r.map_type, r.duration_sec = e.best("map") or r.map, e.best("mapType"), e.best("durationSec") or r.duration_sec
         r.mode_text = "18v18" if big else r.mode_text or e.best("mode")
         r.note = ""
@@ -382,15 +435,44 @@ class LocalCV:
         if playing:
             mode = bd.read_card_mode(frame, self.ocr)
             if mode is not None:
-                self._card = (now, mode or None)
+                self._card = (now, mode)
         if playing and hasattr(self.tracker, "note_hero") and now >= self._next_tab:
             hid = bd.read_tab_hero(frame, self.ocr)
             self._next_tab = now + (TAB_EVERY if hid else 0.0)
             self.tracker.note_hero(now, hid)
+            hud = getattr(self.tracker, "hud", None)
+            if hid:
+                self.tracker.wrote(now, hid, True)
+            elif not hud or hud[-1][1] != 1:             # no HUD: the hero pick screen may be up
+                self.tracker.wrote(now, bd.read_pick(frame, self.ocr), False)
             if hid:
                 b = bd.read_tab(frame, self.ocr)
                 if b is not None and b.me is not None and {"kills", "deaths", "assists"} <= set(b.me.stats):
                     self._tab = (now, hid, dict(b.me.stats))
+
+    # ---- the scoreboard closed before everything was up
+    def _finish(self, frame, em: Emission | None, now: float) -> bool:
+        """Adds what this screen says to the waiting match; True once it is whole, or nothing more will come."""
+        p = self._pend
+        r, e = p.em.reading, p.end
+        if em is not None:                        # opened once more: that one has it all
+            for f in ("result", "map", "map_type", "duration_sec"):
+                setattr(r, f, getattr(r, f) or getattr(em.reading, f))
+        over = frame is None or em is not None or now - p.at > FINISH_SEC[not r.result]
+        if frame is not None and self._layout(frame):
+            from ..local_cv import board as bd
+            over = over or bd.read_hud(bd.pixels(frame), self.art)[0] == 1          # you're playing again
+            if not over:
+                info = self._info(frame)
+                for k in ("map", "mapType", "durationSec"):
+                    e.vote(k, info.get(k))
+        if self._said[0] >= e.first - SAID_SEC:
+            r.result = r.result or self._said[1]
+        r.map, r.map_type, r.duration_sec = r.map or e.best("map"), r.map_type or e.best("mapType"), r.duration_sec or e.best("durationSec")
+        for k, v in (("result", r.result), ("map", r.map), ("durationSec", r.duration_sec)):
+            if v:
+                r.confidence[k] = max(0.9, r.confidence.get(k, 0))
+        return bool(over or r.result and r.duration_sec)
 
     # ---- you left before the scoreboard came up: the line-up says result, map and length, your last look at Tab the numbers
     def _note_line_up(self, frame, result: str, now: float) -> None:
@@ -398,11 +480,12 @@ class LocalCV:
             return
         if self._line is None or now - self._line.seen > 60:
             self._line = LineUp(now, now, result)
+            self._line.match_id, self._line.card = self._match_id(), self._card
         e = self._line
         e.seen, e.result = now, result
         if e.n < 6:
             from ..local_cv import board as bd
-            info = bd.read_info(frame, self.ocr)
+            info = self._info(frame)
             if info.get("durationSec") and info.get("map"):
                 e.n += 1
                 for k in ("map", "mapType", "durationSec"):
@@ -418,33 +501,45 @@ class LocalCV:
             return None
         self._line = None
         best = {k: c.most_common(1)[0][0] for k, c in e.votes.items()}
-        tab = self._tab
-        if self.tracker is None or not best.get("durationSec") or tab is None or not 0 <= e.first - tab[0] <= min(TAB_OLD_SEC, best["durationSec"]):
-            if best:
-                print("[local_cv] match ended without its scoreboard, and Tab wasn't open near the end: not saved", file=sys.stderr)
+        long, tab = best.get("durationSec"), self._tab
+        if tab is not None and not 0 <= e.first - tab[0] <= min(TAB_OLD_SEC, long or TAB_OLD_SEC):
+            tab = None
+        hid = tab[1] if tab and long else self._played_to(e.first)
+        if self.tracker is None or hid is None:
+            print("[local_cv] a match ended without its scoreboard and it isn't clear that you played it: not saved", file=sys.stderr)
             return None
-        h = hero_by_id(tab[1]) or {}
-        r = Reading(is_scoreboard=True, note="", result=e.result, hero_id=tab[1], hero_name=h.get("name"), role=h.get("role"), map=best.get("map"),
-                    map_type=best.get("mapType"), duration_sec=best["durationSec"], stats=dict(tab[2]))
+        h = hero_by_id(hid) or {}
+        r = Reading(is_scoreboard=True, note="", result=e.result, hero_id=hid, hero_name=h.get("name"), role=h.get("role"), map=best.get("map"),
+                    map_type=best.get("mapType"), duration_sec=long, match_id=e.match_id, stats=dict(tab[2]) if tab else {})
         r.confidence.update({"result": 0.95, "hero": 0.9, "row": 0.5, **{f: 0.5 for f in r.stats}})
         conf, _review = score(r, 1)
-        return Emission(r, not r.missing(), True, conf, 1), e.first
+        return Emission(r, bool(r.result and hid), True, conf, 1), e.first
+
+    def _played_to(self, end: float) -> str | None:
+        """Your hero when the match that ended at `end` was watched for minutes with your own HUD up to the end: then it was
+        played, and not a replay or somebody's profile."""
+        t = self.tracker
+        if t is None or not hasattr(t, "last_played"):
+            return None
+        last = t.last_played()
+        sec, _blank = t.played(lambda q: q <= end)
+        return t.hero_at(end) if last is not None and end - last <= 90 and sum(sec.values()) >= 120 else None
 
     @staticmethod
     def _top_up(stats: dict, events: list | None, since: float) -> None:
         """Your kills and deaths seen after that look at Tab go on top (assists can't be seen)."""
         for e in events or []:
             f = {"kill": "kills", "death": "deaths"}.get(e.get("type"))
-            if f and e.get("at", 0) > since + 1:
+            if f and f in stats and e.get("at", 0) > since + 1:
                 stats[f] += 1
 
-    def _card_mode(self, end: float, duration: float | None) -> str | None:
+    @staticmethod
+    def _card_mode(card: tuple[float, str] | None, end: float, duration: float | None) -> str | None:
         """The mode from the loading screen of the match that ended at `end` (the card comes up to a few minutes
-        before the match clock starts: hero pick, bans)."""
-        if self._card is None or not duration:
+        before the match clock starts: hero pick, bans). "" = another mode than the two."""
+        if card is None or not duration:
             return None
-        before = end - duration - self._card[0]
-        return self._card[1] if -30 <= before <= 420 else None
+        return card[1] if -30 <= end - duration - card[0] <= 420 else None
 
     def _match_id(self) -> str | None:
         """The newest match ID that was read the same way at least twice."""
@@ -536,7 +631,7 @@ class LocalCV:
             self._ensure_tracker(frame)
             r = self.last = self._end_screen(frame, words, r, now)
             self._side_reads(frame, now, not (r.is_scoreboard or r.banner))
-        if self.tracker is not None and frame is not None:
+        if self.tracker is not None and frame is not None and self._pend is None:
             self._live(frame, words, r, now)
         if self.image:   # one saved screenshot: no second frame to agree with
             if not r.is_scoreboard:
@@ -551,10 +646,23 @@ class LocalCV:
             got = self._no_board(now)
             if got:
                 em, left = got
-        if em is None:
+        card = self._card
+        if self._pend is not None:
+            if not self._finish(frame, em, now):
+                return []
+            p, self._pend = self._pend, None
+            conf, review = score(p.em.reading, p.em.frames)
+            em, end, card, left = Emission(p.em.reading, not p.em.reading.missing(), review, conf, p.em.frames), p.end, p.card, None
+            em.reading.match_id = em.reading.match_id or p.match_id
+        elif em is None:
             return []
-        self._line, self._sent_at = None, now
-        end, self._end = self._end, None
+        else:
+            end = self._end
+            if left is None and end is not None and not self.image and (not em.reading.result or not em.reading.duration_sec):
+                self._pend = Pending(em, end, now, self._match_id(), card)
+                self._end, self._line, self._sent_at = None, None, now
+                return []
+        self._line, self._sent_at, self._end = None, now, None
         r = em.reading
         r.match_id = r.match_id or self._match_id()
         self._ids.clear()
@@ -562,16 +670,19 @@ class LocalCV:
         when = left if left is not None else end.first if end else now
         if end or left is not None:
             extra["ended_at"] = datetime.now().astimezone() - timedelta(seconds=max(0.0, now - when))
-        r.mode_text = r.mode_text or self._card_mode(when, r.duration_sec)
+        from ..local_cv.board import from_match_id, lobby, role_of
+        id_map, id_mode = from_match_id(r.match_id)
+        old = self._old_screen(r, when)
+        if not r.mode_text:                      # the loading screen says it, and so does the number of the map in the match ID
+            m = None if old else self._card_mode(card, when, r.duration_sec)
+            r.mode_text = id_mode if m is None else m
+        r.map = id_map or r.map
         brd = self._board(end)
         if brd is not None:
-            from ..local_cv.board import lobby
             if brd.own is not None and end.own:        # your line had more frames to vote: a number they left open stays open
                 brd.rows[brd.own].stats = {f: v for f, v in r.stats.items()}
-            extra["lobby"] = lobby(brd, r.hero_id)
             self._keep_unknown_art([x.strip for x in brd.rows if x.strip is not None and not x.hero_id and not x.me and not x.twin], strips=True)
         if self.tracker is not None:
-            old = self._old_screen(r, when)
             if old:
                 print(f"[local_cv] in-match events left out: {old}", file=sys.stderr)
             elif hasattr(self.tracker, "finish"):
@@ -586,10 +697,15 @@ class LocalCV:
                     print(f"[local_cv] new hero picture not kept: {ex}", file=sys.stderr)
             else:
                 extra["events"] = self.tracker.events(end=when, duration=r.duration_sec) or None
-            if left is not None and self._tab is not None:
+            if left is not None and self._tab is not None and r.duration_sec:
                 self._top_up(r.stats, extra.get("events"), self._tab[0] - (when - r.duration_sec))
             extra["proficiency"] = self.tracker.take_proficiency() or None
             self.tracker.reset()
+        if brd is not None:
+            extra["lobby"] = lobby(brd, extra.get("heroes") or ([r.hero_id] if r.hero_id else []))
+        if extra.get("heroes"):                  # the scoreboard shows the hero you ended on, the match counts for the one you played most
+            r.hero_id = extra["heroes"][0]
+            r.role = role_of(r.hero_id) or r.role
         self._tab = None
         tag = "ocr-" + datetime.now().strftime("%Y%m%d-%H%M%S")
         if not em.complete:
@@ -622,14 +738,15 @@ class LocalCV:
         """New looks of a hero, named by the match itself: used from now on and kept in state\\learned_art (heroes only)."""
         from ..local_cv import board as bd, pngio
         for kind, hid, a in learned[:12]:
-            d = self.state_dir / "learned_art" / kind
+            to = "strip" if kind == "strip" else "feed"
+            d = self.state_dir / "learned_art" / to
             old = len(list(d.glob(f"{hid}.*.png"))) if d.is_dir() else 0
             if old >= 12:
                 continue
             d.mkdir(parents=True, exist_ok=True)
-            pic = bd.to_frame(a if kind == "strip" else a[7:31, 18:60])
+            pic = bd.to_frame(a[7:31, 18:60] if kind == "feed" else a)
             pngio.write(d / f"{hid}.{datetime.now():%Y%m%d%H%M%S}-{old}.png", pic, (0, 0, pic.width, pic.height))
-            self._art.add(kind, hid, bd.pixels(pic))
+            self.art.add(to, hid, bd.pixels(pic))
 
     def _keep_unknown_art(self, crops: list, strips: bool = False) -> None:
         """Portraits no labelled picture matched, for you to name once (README "Hero pictures"). Pictures of heroes only."""
@@ -687,7 +804,7 @@ class LocalCV:
             source_name="timestream-collector", source_version=__version__, source_kind="screen-capture",
             method="ocr", confidence=em.confidence, needs_review=em.needs_review,
             ended_at=ended_at or datetime.now().astimezone(), mode=r.mode_text or "Other", result=r.result,
-            hero_ids=list(dict.fromkeys([r.hero_id, *(heroes or [])])),
+            hero_ids=list(dict.fromkeys([*(heroes or []), r.hero_id])),
             match={"map": r.map, "durationSec": r.duration_sec, "replayId": r.replay_id, "matchId": r.match_id}, me=me,
             events=events, proficiency=proficiency, lobby=lobby, timeline=timeline)
 

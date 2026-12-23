@@ -88,8 +88,31 @@ def only_one(name: str = "TimestreamCollectorWatch") -> bool:
     return True
 
 
-def log_to(path: Path) -> None:
-    """No window to print in: what it says goes to one small file, started over each time."""
+class Stamped:
+    """A log file whose lines start with the time."""
+
+    def __init__(self, f):
+        self.f, self.new = f, True
+
+    def write(self, s: str) -> int:
+        for part in s.splitlines(keepends=True):
+            self.f.write(time.strftime("%H:%M:%S ") + part if self.new else part)
+            self.new = part.endswith("\n")
+        return len(s)
+
+    def flush(self) -> None:
+        self.f.flush()
+
+
+def log_to(path: Path, keep: int = 5) -> None:
+    """No window to print in: what it says goes to one small file. The last few stay as auto.1.log (the newest) and up."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    f = open(path, "w", encoding="utf-8", buffering=1)
+    try:
+        for i in range(keep, 0, -1):
+            old = path if i == 1 else path.with_name(f"{path.stem}.{i - 1}{path.suffix}")
+            if old.exists():
+                old.replace(path.with_name(f"{path.stem}.{i}{path.suffix}"))
+    except OSError:
+        pass                                   # still open in another collector: just start over
+    f = Stamped(open(path, "w", encoding="utf-8", buffering=1))
     sys.stdout = sys.stderr = f

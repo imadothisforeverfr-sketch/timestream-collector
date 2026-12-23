@@ -288,6 +288,17 @@ def parse_match_id(text: str, now: float | None = None) -> str | None:
     return "_".join(m.groups())
 
 
+def from_match_id(mid: str | None) -> tuple[str | None, str | None]:
+    """(map, mode) the match ID stands for: its third part starts with the number of the map, and a map has one number in
+    Quick Play and another in Competitive. (None, None) for a number not in the list (a new map, another mode)."""
+    p = (mid or "").split("_")
+    if len(p) == 5 and p[3] == "11001":
+        for mode, ids in NAMES["mapIds"].items():
+            if p[2][:4] in ids and len(p[2]) == 7:
+                return ids[p[2][:4]], mode
+    return None, None
+
+
 def read_match_id(frame, ocr, now: float | None = None) -> str | None:
     px, s = pixels(frame), scale(frame)
     a = px[int(frame.height - 24 * s):frame.height - 1, 0:int(560 * s)]
@@ -416,12 +427,11 @@ def hero_from(text: str) -> str | None:
     return best["id"] if difflib.SequenceMatcher(None, norm(best["name"]), n).ratio() >= 0.8 else None
 
 
-def lobby(b: Board, my_hero: str | None = None) -> list[dict]:
-    """Contract lobby rows: team, whose row is yours, hero ID and numbers. No names, no IDs of players."""
+def lobby(b: Board, mine: list[str] | None = None) -> list[dict]:
+    """mine: your heroes, most played first. Contract lobby rows: team, whose row is yours, hero ID and numbers. No names, no IDs of players."""
     out = []
     for r in b.rows:
-        hid = my_hero if r.me and my_hero else r.hero_id
-        row = {"team": r.team, "isMe": r.me, "heroIds": [hid] if hid else []}
+        row = {"team": r.team, "isMe": r.me, "heroIds": list(mine) if r.me and mine else [r.hero_id] if r.hero_id else []}
         for f in ("kills", "deaths", "assists", "damageDealt", "healingGiven", "damageBlocked"):
             row[f] = r.stats.get(f)
         out.append(row)
@@ -430,6 +440,54 @@ def lobby(b: Board, my_hero: str | None = None) -> list[dict]:
 
 def role_of(hid: str | None) -> str | None:
     return (hero_by_id(hid) or {}).get("role")
+
+
+HUD_BOX = (50, 215, 200, 55)         # units: left, right from the left edge; top, bottom from the bottom edge
+HUD_ME, HUD_OTHER = (1.25, 19, 10), (1.35, 20, 10)      # how much bigger than the kill feed's picture, and where in the box
+MIN_HUD = 0.5                        # measured: the right hero 0.55-0.82, anything else <= 0.41
+
+
+def read_hud(px: np.ndarray, art: heroart.HeroArt | None) -> tuple[int, str | None, float]:
+    """The hero picture at the bottom left. (1, hero, score): you're playing that hero. (-1, None, score): you're dead: the
+    picture has moved up and in, and shows the player you're watching. (0, None, score): neither (Tab, hero pick, a
+    menu, a look this tool has no picture of)."""
+    if art is None or not art.heroes:
+        return 0, None, 0.0
+    H, W = px.shape[:2]
+    s = min(W / 1920, H / 1080)
+    x0, x1, y0, y1 = HUD_BOX
+    a = px[int(H - y0 * s):int(H - y1 * s), int(x0 * s):int(x1 * s)]
+    best = 0.0
+    for kind, (r, y, x) in ((1, HUD_ME), (-1, HUD_OTHER)):
+        hid, c = art.match_feed(digits.resize(a, int((x1 - x0) / 2 / r), int((y0 - y1) / 2 / r)), x, y, 2, 2)
+        best = max(best, c)
+        if hid and c >= MIN_HUD:
+            return kind, hid if kind == 1 else None, c
+    return 0, None, best
+
+
+def hud_look(px: np.ndarray) -> np.ndarray:
+    """Your own hero's picture from the HUD, the size of a labelled kill feed picture (heroes only, no names there)."""
+    H, W = px.shape[:2]
+    s = min(W / 1920, H / 1080)
+    x0, x1, y0, y1 = HUD_BOX
+    r, y, x = HUD_ME
+    a = digits.resize(px[int(H - y0 * s):int(H - y1 * s), int(x0 * s):int(x1 * s)], int((x1 - x0) / 2 / r), int((y0 - y1) / 2 / r))
+    px_, py = heroart.FEED_PAD
+    return a[y - py:y + heroart.FEED_H + py, x - px_:x + heroart.FEED_W + px_]
+
+
+def read_pick(frame, ocr) -> str | None:
+    """The hero pick screen writes the name of the hero you're on in big letters at the left, in one line or two."""
+    px, s = pixels(frame), scale(frame)
+    H = frame.height
+    a = px[int(H - 425 * s):int(H - 290 * s), int(30 * s):int(430 * s)]
+    for up in (1, 2):                    # a short name (HELA) is missed at one size and read at the other
+        ws = [w for w in _ocr(ocr, a, up) if w.h >= 18 * s * up]
+        hid = hero_from("".join(w.text for ln in _lines(ws) for w in ln)) if ws else None
+        if hid:
+            return hid
+    return None
 
 
 def read_ult(frame) -> int | None:

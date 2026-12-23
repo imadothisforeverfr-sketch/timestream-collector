@@ -391,7 +391,7 @@ class EndScreen(unittest.TestCase):
             return [json.loads(p.read_text(encoding="utf-8")) for p in box.glob("*.json")]
 
     def test_splash_over_the_scoreboard_is_one_match(self):
-        docs = self.play([0, 1, 2, 2, 3, 3, 3, 3, 2, 2] + [0] * 25)
+        docs = self.play([0, 1, 2, 2, 3, 3, 3, 3, 2, 2] + [0] * 60)
         self.assertEqual(len(docs), 1)
         d = docs[0]
         contract.validate(d)

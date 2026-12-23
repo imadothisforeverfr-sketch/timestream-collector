@@ -68,11 +68,11 @@ class LoadingCard(unittest.TestCase):
     def test_belongs_to_its_match(self):
         with tempfile.TemporaryDirectory() as d:
             a = lc.LocalCV(config.load(None), state_dir=Path(d), ocr=SimpleNamespace())
-            self.assertIsNone(a._card_mode(1000, 600))
-            a._card = (300.0, "Quick Play")
-            self.assertEqual(a._card_mode(1000, 600), "Quick Play")       # 100 s before the clock started
-            self.assertIsNone(a._card_mode(3000, 600))                    # an older match's card
-            self.assertIsNone(a._card_mode(1000, None))
+            card = (300.0, "Quick Play")
+            self.assertIsNone(a._card_mode(None, 1000, 600))
+            self.assertEqual(a._card_mode(card, 1000, 600), "Quick Play") # 100 s before the clock started
+            self.assertIsNone(a._card_mode(card, 3000, 600))              # an older match's card
+            self.assertIsNone(a._card_mode(card, 1000, None))
 
 
 class NoScoreboard(unittest.TestCase):
@@ -113,9 +113,24 @@ class NoScoreboard(unittest.TestCase):
         self.assertEqual(self.reset, [1])
 
     def test_not_without_a_late_look_at_tab(self):
+        """... unless your own HUD was watched for minutes, up to the end: then the match counts, without your line."""
         self.a._tab = (700.0, "1059", self.a._tab[2])
         self.now = 1013.0
         self.assertEqual(self.a.poll(), [])
+
+    def test_without_tab_when_your_hud_was_watched(self):
+        a = self.a
+        for last, want in ((980.0, 1), (700.0, 0)):
+            a._tab, a._sent_at, self.now = None, float("-inf"), 1013.0
+            a._line = lc.LineUp(990.0, 1000.0, "loss")
+            a._line.n, a._line.votes = 2, {"durationSec": lc.Counter({600: 2})}
+            a._line.match_id = f"5513818_{400 if last else 0}_1101216_11001_12"
+            a.tracker.last_played, a.tracker.played, a.tracker.hero_at = lambda: last, lambda f: ({"1059": 500.0}, 0.0), lambda t: "1059"
+            docs = a.poll()
+            self.assertEqual(len(docs), want)
+            if want:
+                d = docs[0][1]
+                self.assertEqual((d["match"]["result"], d["match"]["map"], d["me"]["heroIds"], d["me"]["kills"]), ("loss", "Hall Of Djalia", ["1059"], None))
 
     def test_not_while_the_scoreboard_is_being_read(self):
         self.a._end = lc.EndScreen(1001.0)

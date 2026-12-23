@@ -301,5 +301,7 @@
   "Symbiotic Surface",
   "Thebes",
   "Yggdrasill Path"
- ]
+ ],
+ "mapIds": {"Quick Play": {"1286": "Arakko", "1235": "Birnin T'Challa", "1317": "Celestial Husk", "1217": "Central Park", "1439": "God Quarry", "1101": "Hall Of Djalia", "2041": "Heart Of Heaven", "1287": "Hell's Heaven", "1309": "Krakoa", "1411": "Lower Manhattan", "1201": "Midtown", "1413": "Museum of Contemplation", "1170": "Royal Palace", "1034": "Shin-Shibuya", "1148": "Spider-Islands", "1240": "Symbiotic Surface", "1420": "Thebes", "1032": "Yggdrasill Path"},
+  "Competitive": {"1311": "Arakko", "1272": "Birnin T'Challa", "1292": "Central Park", "1267": "Hall Of Djalia", "2042": "Heart Of Heaven", "1288": "Hell's Heaven", "1310": "Krakoa", "1421": "Lower Manhattan", "1291": "Midtown", "1418": "Museum of Contemplation", "1245": "Spider-Islands", "1290": "Symbiotic Surface", "1231": "Yggdrasill Path"}}
 }

@@ -112,6 +112,39 @@ def grab(rect: tuple[int, int, int, int]) -> Frame:
     return Frame(bytes(img.bgra), img.width, img.height)
 
 
+def is_wide(width: int, height: int) -> bool:
+    """Wider than 16:9 by more than a little: 21:9 and 32:9 screens."""
+    return width / max(1, height) > 1.85
+
+
+# what the game may keep at the edges of an ultrawide window, in units of a 1080 high picture: (width, height) from each corner.
+# Between them is the middle of the screen, where the scoreboard, Tab and the loading screen are drawn.
+CORNERS = {"top left": (560, 160), "top right": (640, 230), "bottom left": (560, 235), "bottom right": (520, 235)}
+
+
+def widescreen(frame: Frame, edge: bool) -> Frame:
+    """An ultrawide picture as the 16:9 one every place was measured on: its middle, and (edge) the corners of the real window
+    in the corners. .raw keeps the whole picture."""
+    import numpy as np
+    H, W = frame.height, frame.width
+    w = int(round(H * 16 / 9))
+    a = np.frombuffer(frame.bgra, np.uint8).reshape(H, W, 4)
+    x0 = (W - w) // 2
+    b = a[:, x0:x0 + w]
+    if edge:
+        b = b.copy()
+        for k, (cw, ch) in CORNERS.items():
+            cw, ch = int(cw * H / 1080), int(ch * H / 1080)
+            y = slice(0, ch) if k.startswith("top") else slice(H - ch, H)
+            if k.endswith("left"):
+                b[y, :cw] = a[y, :cw]
+            else:
+                b[y, w - cw:] = a[y, W - cw:]
+    out = Frame(b.tobytes(), w, H)
+    out.raw = frame                             # type: ignore[attr-defined]
+    return out
+
+
 def crop(frame: Frame, box: tuple[int, int, int, int], k: int = 1) -> Frame:
     """A region of a frame, optionally enlarged k times (k = 1 or 2; small text OCRs better at 2x). C-speed slicing."""
     from array import array

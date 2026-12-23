@@ -40,7 +40,8 @@ The two are separate programs that share nothing but that file.
 
 | From | What Timestream gets |
 |---|---|
-| Loading screen | Quick Play or Competitive |
+| Match number in the corner, loading screen | map, and Quick Play or Competitive |
+| Your hero's picture, bottom left | every hero you played and for how long, and when you were dead |
 | Kill feed | kills and deaths of both teams with the time, and from those the fights and who was up |
 | Your ult charge | when your ult was ready and when you used it |
 | Tab scoreboard | your hero, and your numbers so far |
@@ -48,15 +49,15 @@ The two are separate programs that share nothing but that file.
 
 ## Known issues
 
-Current limitations, as of version 0.9.0.
+Current limitations, as of version 0.9.1.
 
 - The end scoreboard is the reliable part. The kill feed isn't complete: in real matches so far it caught between 74 and 84 of every 100 kills. Timestream shows how much was seen.
-- 16:9 and 16:10 screens work. On ultrawide screens kills, fights and ults aren't read.
+- 16:9 and 16:10 screens work. Ultrawide (21:9 and 32:9) is new in 0.9.1 and has only been tried with test pictures, not yet in a real match.
 - The game has to be in English.
-- If you leave a match before the end scoreboard and didn't open Tab in the last 3 minutes, that match isn't saved.
+- If you leave before VICTORY or DEFEAT is on screen, that match isn't saved. If you leave after it but before the scoreboard, the match is saved, with your numbers only if you had Tab open in the last 3 minutes.
 - A hero in a new skin can stay unknown until the collector has learned it. It never guesses.
 - In 18v18 only your own row is read.
-- Reading the mode from the loading screen is new. Competitive hasn't been tried in a real match yet. When the mode can't be read, the match says "Other".
+- The mode comes from the number of the map, which is different in Quick Play and Competitive. On a map that is newer than this version the loading screen has to say it; otherwise the match says "Other".
 - This is an early release that has been tested on few PCs. If something doesn't work on yours, please [open an issue](https://github.com/imadothisforeverfr-sketch/timestream-collector/issues).
 
 ## Privacy and the game
