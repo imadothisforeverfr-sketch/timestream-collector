@@ -2,12 +2,12 @@
 
 ## START HERE (2026-12-23: v0.9.1, public on GitHub, installed from inside Timestream)
 
-**New in 0.9.2** (branch `fix-0.9.2`; not published yet):
+**New in 0.9.2** (on master, not pushed or published yet):
 - `me.heroSeconds` (`MatchTracker._seconds`): seconds per hero, only when at least 60 s were seen and no more than half is unknown. Needs Timestream 3.0.2 to be used; older ones ignore it.
 - The killer's picture is searched 12 units to both sides (`feed.BY_SLACK`), because its place comes from where OCR saw the name begin. Measured on the 123 packed pictures moved by 8:
   28 found before, 123 now, and no more wrong names than before (1 of 123 with the hero left out of the set).
 - **Tests:** 230.
-- One more Spider-Man look packed. Five looks from the lost Hall of Djalia game have no name yet (`state\\unknown_art`).
+- One more Spider-Man look packed. Seven looks from the lost Hall of Djalia game have no name yet (`state\who-is-this.png`).
 
 **New in 0.9.1** (from comparing eight games with both sites, one lost game watched live, and the log of a player on 3440x1440):
 - **Your hero from the HUD** (`board.read_hud`, about 2 ms a poll): the picture at the bottom left matches the kill feed's drawings at 1.25 times the size, always in
