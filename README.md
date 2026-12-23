@@ -1,6 +1,6 @@
 # Timestream Collector
 
-**Your Marvel Rivals matches, saved by themselves.** The collector reads your screen while you play and hands each finished match to [Timestream](https://github.com/imadothisforeverfr-sketch/timestream), the free companion app for your games, hero guides and rank goal.
+Timestream Collector records your Marvel Rivals matches from the screen while you play and passes them to [Timestream](https://github.com/imadothisforeverfr-sketch/timestream), a free companion app for match reviews, hero guides and rank progress.
 
 [**⬇ Get Timestream**](https://github.com/imadothisforeverfr-sketch/timestream/releases/latest) · [Install](#install) · [How it works](#how-it-works) · [What it reads](#what-it-reads) · [Privacy](#privacy-and-the-game) · [Known issues](#known-issues) · [Problems?](#problems)
 
@@ -12,7 +12,7 @@ You need Windows 10 or 11 (64-bit) and Timestream 2.0.6 or newer.
 
 1. Install [Timestream](https://github.com/imadothisforeverfr-sketch/timestream/releases/latest).
 2. Open **Settings > Collector** and press **Install the collector**.
-3. Play. That's all.
+3. Start the game. The collector runs in the background and stops when you close it.
 
 Timestream downloads the newest release from this page (about 20 MB, everything included), checks that it is exactly the file GitHub lists, unpacks it to `%LocalAppData%\Timestream-Collector` and turns it on. It looks for a newer version about once a day while the game is closed.
 
@@ -48,7 +48,7 @@ The two are separate programs that share nothing but that file.
 
 ## Known issues
 
-Last updated for 0.9.0.
+Current limitations, as of version 0.9.0.
 
 - The end scoreboard is the reliable part. The kill feed isn't complete: in real matches so far it caught between 74 and 84 of every 100 kills. Timestream shows how much was seen.
 - 16:9 and 16:10 screens work. On ultrawide screens kills, fights and ults aren't read.
@@ -57,7 +57,7 @@ Last updated for 0.9.0.
 - A hero in a new skin can stay unknown until the collector has learned it. It never guesses.
 - In 18v18 only your own row is read.
 - Reading the mode from the loading screen is new. Competitive hasn't been tried in a real match yet. When the mode can't be read, the match says "Other".
-- It is new: so far it has run on very few PCs. If it doesn't work on yours, please [open an issue](https://github.com/imadothisforeverfr-sketch/timestream-collector/issues).
+- This is an early release that has been tested on few PCs. If something doesn't work on yours, please [open an issue](https://github.com/imadothisforeverfr-sketch/timestream-collector/issues).
 
 ## Privacy and the game
 
