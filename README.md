@@ -8,7 +8,7 @@ It never touches the game: it looks at the picture on your screen, the way recor
 
 ## Install
 
-You need Windows 10 or 11 (64-bit) and Timestream 2.0.6 or newer.
+You need Windows 10 or 11 (64-bit) and Timestream 3.0.0 or newer.
 
 1. Install [Timestream](https://github.com/imadothisforeverfr-sketch/timestream/releases/latest).
 2. Open **Settings > Collector** and press **Install the collector**.
