@@ -295,6 +295,9 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
     hs = me.get("heroIds")
     if not isinstance(hs, list) or not hs or any(not (isinstance(h, str) and len(h) == 4 and h.isdigit()) for h in hs):
         raise ContractError("me.heroIds needs at least one 4-digit hero ID")
+    sec = me.get("heroSeconds")
+    if sec is not None and (not isinstance(sec, dict) or any(h not in hs or not _num(v) or v < 0 for h, v in sec.items())):
+        raise ContractError("me.heroSeconds must be seconds for heroes in me.heroIds")
     for k in ME_INTS:
         v = me.get(k)
         if v is not None and (not _int(v) or (v < 0 and k != "rankPointsDelta")):

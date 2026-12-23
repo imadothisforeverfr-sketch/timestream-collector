@@ -161,6 +161,12 @@ class MatchTracker:
         order += [h for h, n in Counter(k.by_hero for k, _a, _b, w in reversed(kills) if w == "kill" and k.by_hero).items() if n >= 2 and not sec]
         return list(dict.fromkeys(order))
 
+    def _seconds(self, heroes: list[str], inside) -> dict[str, int]:
+        """Seconds on each of your heroes, {} when too little of the match was watched to say how it was split."""
+        sec, blank = self.played(inside)
+        n = {h: round(sec[h]) for h in heroes if sec[h] >= 1}
+        return n if sum(n.values()) >= 60 and blank <= sum(n.values()) and len(n) == len(heroes) else {}
+
     def _spells(self, inside) -> list[tuple[float, float, float]]:
         """Your deaths as the HUD shows them: (last seen alive, first seen gone, seen alive again). Only stretches in which
         the game showed you another player's HUD: a menu or Tab alone is no death."""
@@ -334,7 +340,8 @@ class MatchTracker:
 
     def finish(self, end: float | None = None, duration: float | None = None, board: bd.Board | None = None,
                my_hero: str | None = None, result: str | None = None, map_type: str | None = None) -> dict:
-        """{"events": [...], "timeline": {...} or None, "heroes": [your hero IDs, longest played first]}.
+        """{"events": [...], "timeline": {...} or None, "heroes": [your hero IDs, longest played first],
+        "seconds": {hero ID: seconds played}}.
         my_hero = the one on the end scoreboard."""
         known = end is not None and bool(duration)
         t0 = (end - duration) if known else (self.start or 0.0)
@@ -391,7 +398,7 @@ class MatchTracker:
             ev.append(contract.fight_event(rel(g[0][0].t), rel(g[-1][0].t), _word(us, them), us=us, them=them,
                                            opened=1 if g[0][3] == "kill" else -1 if down == "death" else 0))
         ev.sort(key=lambda e: (e["at"], e["type"] != "fight"))
-        return {"events": ev[:400], "heroes": heroes,
+        return {"events": ev[:400], "heroes": heroes, "seconds": self._seconds(heroes, inside),
                 "timeline": self._timeline(kills, groups, board, n_heroes, heroes, rel, t0, stop, known, result, map_type, my_deaths)}
 
     def _life(self, t: float, deaths: list[float], round_start: list[float], known: bool) -> int | None:

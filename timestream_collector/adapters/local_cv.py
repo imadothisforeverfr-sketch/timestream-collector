@@ -694,7 +694,7 @@ class LocalCV:
                 out = self.tracker.finish(when, r.duration_sec, brd, r.hero_id, r.result, r.map_type)
                 if end and end.big:
                     out["timeline"] = None     # the match page is made for 6v6
-                extra.update(events=out["events"] or None, timeline=out["timeline"], heroes=out["heroes"])
+                extra.update(events=out["events"] or None, timeline=out["timeline"], heroes=out["heroes"], seconds=out.get("seconds"))
                 self._keep_unknown_art(self.tracker.unknown_art())
                 try:
                     self._learn_art(getattr(self.tracker, "learned", []))
@@ -801,10 +801,12 @@ class LocalCV:
     @staticmethod
     def to_doc(em: Emission, ended_at: datetime | None = None, events: list | None = None,
                proficiency: list | None = None, lobby: list | None = None, timeline: dict | None = None,
-               heroes: list | None = None) -> dict:
+               heroes: list | None = None, seconds: dict | None = None) -> dict:
         r = em.reading
         me = {k: v for k, v in r.stats.items()}
         me["role"] = r.role
+        if seconds:
+            me["heroSeconds"] = dict(seconds)
         return contract.build(
             source_name="timestream-collector", source_version=__version__, source_kind="screen-capture",
             method="ocr", confidence=em.confidence, needs_review=em.needs_review,

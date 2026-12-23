@@ -109,6 +109,35 @@ class Swaps(unittest.TestCase):
         self.assertEqual(out["heroes"], [A, B, C])                            # 4 s on another hero is a look, not a swap
         self.assertEqual(next(r["h"] for r in out["timeline"]["lob"] if r["me"]), [A, B, C])
 
+    def test_a_killer_whose_name_was_cut_short(self):
+        """OCR lost the first letters of the name, so the crop starts too far right: the picture sits more to the left."""
+        from timestream_collector.local_cv import feed as fd
+        for off in (0, 6, 11):
+            k = tm.kill(1100, 2, 3)
+            k.by_hero, k.by_conf = None, 0.0
+            r = SimpleNamespace(by_art=np.roll(tm.crop(2), -off, axis=1), of_art=None)
+            fd.KillFeed(tm.art())._heroes(k, r)
+            self.assertEqual(k.by_hero, tm.HEROES[2], off)
+
+    def test_seconds_on_each_hero(self):
+        t = self.tracker([(1000, 1260, 1, A), (1260, 1270, 0, None), (1270, 1500, 1, B), (1500, 1504, 1, tm.HEROES[4]), (1504, 1600, 1, C)])
+        sec = self.finish(t)["seconds"]
+        self.assertEqual(list(sec), [A, B, C])
+        for h, want in ((A, 260), (B, 230), (C, 96)):
+            self.assertAlmostEqual(sec[h], want, delta=6)
+        self.assertEqual(self.finish(self.tracker([]))["seconds"], {})                              # nothing watched: nothing said
+        self.assertEqual(self.finish(self.tracker([(1000, 1100, 1, C), (1100, 1600, 0, None)]))["seconds"], {})      # mostly unknown
+
+    def test_seconds_reach_the_file(self):
+        from timestream_collector.local_cv.machine import Emission
+        from timestream_collector.local_cv.parse import Reading
+        r = Reading(is_scoreboard=True, note="", result="win", hero_id=A)
+        doc = lc.LocalCV.to_doc(Emission(r, True, False, {"overall": 0.9}, 3), heroes=[A, B], seconds={A: 300, B: 120})
+        contract.validate(doc)
+        self.assertEqual(doc["me"]["heroSeconds"], {A: 300, B: 120})
+        doc["me"]["heroSeconds"] = {"1099": 5}
+        self.assertRaises(contract.ContractError, contract.validate, doc)
+
     def test_without_the_hud_the_scoreboard_says_it(self):
         self.assertEqual(self.finish(self.tracker([]))["heroes"], [C])
 

@@ -21,6 +21,7 @@ NAME_H = (9, 34)                                  # name text height, in layout 
 GAP = 25                                          # the weapon icon between the names is wider than this
 NAME_RIGHT = 94                                   # the victim's name ends this far from the window's right edge
 SLOT_Y, SLOT_DY, SLOTS = 48, 39, 5                # rows from the top
+BY_SLACK = 12                                     # the killer's picture is looked for this far to both sides
 SAME_ART = 0.62                                   # one portrait seen twice (the same skin of the same hero)
 DEAD_SEC = 9.0                                    # nobody dies twice within this
 GONE_SEC = 3.0
@@ -192,6 +193,8 @@ class KillFeed:
         for side, crop in (("by", r.by_art), ("of", r.of_art)):
             if crop is not None and getattr(k, side + "_conf") < 0.8:
                 hid, conf = self.art.match_feed(crop, WIN_X, WIN_Y)
+                if not hid and side == "by":        # placed by where OCR saw the name begin, which can be a letter off
+                    hid, conf = self.art.match_feed(crop, WIN_X, WIN_Y, BY_SLACK)
                 if hid and conf > getattr(k, side + "_conf"):
                     setattr(k, side + "_hero", hid)
                     setattr(k, side + "_conf", conf)

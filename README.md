@@ -49,12 +49,12 @@ The two are separate programs that share nothing but that file.
 
 ## Known issues
 
-Current limitations, as of version 0.9.1.
+Current limitations, as of version 0.9.2.
 
 - The end scoreboard is the reliable part. The kill feed isn't complete: in real matches so far it caught between 74 and 84 of every 100 kills. Timestream shows how much was seen.
-- 16:9 and 16:10 screens work. Ultrawide (21:9 and 32:9) is new in 0.9.1 and has only been tried with test pictures, not yet in a real match.
+- 16:9 and 16:10 screens work. Ultrawide (21:9 and 32:9) is new and has only been tried with test pictures, not yet in a real match.
 - The game has to be in English.
-- If you leave before VICTORY or DEFEAT is on screen, that match isn't saved. If you leave after it but before the scoreboard, Timestream lists the match only if you had Tab open in the last 3 minutes: without it your numbers aren't known.
+- If you leave before VICTORY or DEFEAT is on screen, that match isn't saved. If you leave after it but before the scoreboard, your numbers are only known if you had Tab open in the last 3 minutes. Timestream 3.0.2 or newer lists the match either way.
 - A hero in a new skin can stay unknown until the collector has learned it. It never guesses.
 - In 18v18 only your own row is read.
 - The mode comes from the number of the map, which is different in Quick Play and Competitive. On a map that is newer than this version the loading screen has to say it; otherwise the match says "Other".
