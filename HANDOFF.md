@@ -6,9 +6,9 @@
 - `me.heroSeconds` (`MatchTracker._seconds`): seconds per hero, only when at least 60 s were seen and no more than half is unknown. Needs Timestream 3.0.2 to be used; older ones ignore it.
 - The killer's picture is searched 12 units to both sides (`feed.BY_SLACK`), because its place comes from where OCR saw the name begin. Measured on the 123 packed pictures moved by 8:
   28 found before, 123 now, and no more wrong names than before (1 of 123 with the hero left out of the set).
-- **Tests:** 230.
+- **Tests:** 232.
 - **Lord icons** (user, 2026-12-23): at Lord proficiency a hero gets another picture in the kill feed and on the scoreboard. That is what most "unknown" pictures are. Named by the user and packed: Psylocke, Black Panther, White Fox, The Thing, Hulk, Winter Soldier, Star-Lord, Spider-Man, Scarlet Witch (`*.lord*.png`).
-  The scoreboard draws them about 1.4 times larger than the kill feed does (measured on three heroes), so a hero needs a picture of each. The other heroes' Lord icons are still missing; the collector learns one when a match names it.
+  The scoreboard draws them about 1.5 times larger than the kill feed usually does. **All 56 heroes** are covered since: `tools\lord_art.py` makes the crops from the Marvel Rivals Wiki's Lord icons (page Avatars, link from the user; downloaded by hand at 150 px, 7 crops each, at 0.30 and 0.45 of the file). With the captured Lord icons left out, these alone named 12 of 13 captures, none wrongly (1 of 13 without them); ordinary pictures lost none. Not yet seen in a live match. For a new hero: save its icon, run lord_art.py, then pack_art.py.
 
 **New in 0.9.1** (from comparing eight games with both sites, one lost game watched live, and the log of a player on 3440x1440):
 - **Your hero from the HUD** (`board.read_hud`, about 2 ms a poll): the picture at the bottom left matches the kill feed's drawings at 1.25 times the size, always in
@@ -29,7 +29,7 @@
   is what Timestream's "Install the collector" button downloads (its `src/Install206.cs` checks name, size and SHA-256, and looks for a newer one every four hours and after a game).
 - **To release:** bump `timestream_collector/__init__.py`, run the tests, `.venv\Scripts\python tools\package.py`, commit, push, then
   `gh release create v<version> dist\Timestream-Collector-win64.zip`. The asset name must stay the same; the tag is the version the app compares.
-- **What a new user gets:** its own Python, `data\heroart.npz` (55 heroes) and one measured layout, made by `tools\pack_art.py` from
+- **What a new user gets:** its own Python, `data\heroart.npz` (56 heroes) and one measured layout, made by `tools\pack_art.py` from
   `calibration\`. LOOK at new pictures before packing: three held bits of player names on 2026-12-23 (`SKIP` / `BLANK` there).
 - **Front page:** `README.md`; everything technical is in `docs\TECHNICAL.md`.
 

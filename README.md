@@ -106,6 +106,7 @@ A copy named `Timestream-Collector` in the folder next to Timestream is used ins
 - [docs/TECHNICAL.md](docs/TECHNICAL.md): commands, settings, how each part is read, the rules every file has to pass
 - [calibration/README.md](calibration/README.md): measuring a screen layout
 - `tools\package.py` makes the download, `tools\pack_art.py` the hero pictures that come with it
+- `tools\lord_art.py` makes the Lord icons for it, from the [Marvel Rivals Wiki](https://marvelrivals.fandom.com/wiki/Avatars)
 
 ## License
 

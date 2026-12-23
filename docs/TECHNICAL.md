@@ -96,6 +96,8 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
 
 ### Hero pictures
 
+A hero at Lord proficiency is drawn with another picture. `tools\lord_art.py` makes those crops from the Lord icons on the [Marvel Rivals Wiki](https://marvelrivals.fandom.com/wiki/Avatars); the collector itself never contacts the wiki.
+
 Heroes are pictures on the scoreboard and in the kill feed. They are compared with the set that comes with the tool
 (`timestream_collector\data\heroart.npz`), or with **your own labelled captures** when you have any, in
 `calibration\art\strip\<hero>.<n>.png` and `calibration\art\feed\<hero>.<n>.png` (git-ignored).
