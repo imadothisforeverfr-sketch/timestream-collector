@@ -16,7 +16,7 @@ from timestream_collector.local_cv.digits import resize  # noqa: E402
 from timestream_collector.local_cv.parse import hero_by_id  # noqa: E402
 
 SKIP = {"feed/the punisher.2.png"}
-BLANK = {"strip/moon knight.1.png": 18}       # this many columns from the left are painted over
+BLANK = {"strip/moon knight.1.png": 18, "strip/winter soldier.lord.png": 20, "strip/white fox.lord.png": 20}       # this many columns from the left are painted over
 SIZE = {"strip": (heroart.STRIP_W, heroart.STRIP_H),
         "feed": (heroart.FEED_W + 2 * heroart.FEED_PAD[0], heroart.FEED_H + 2 * heroart.FEED_PAD[1])}
 
