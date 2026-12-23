@@ -41,7 +41,7 @@ class SampleMatchesContract(unittest.TestCase):
         self.assertEqual(d["schema"], "match-ingest.v1")
         self.assertTrue(1 <= len(d["source"]["name"]) <= 40)
         self.assertIn(d["source"]["kind"], contract.KINDS)
-        self.assertLessEqual(set(d), {"schema", "source", "match", "me", "lobby", "events", "proficiency"})
+        self.assertLessEqual(set(d), {"schema", "source", "match", "me", "lobby", "events", "proficiency", "timeline"})
 
     def test_match_required_and_nullable(self):
         m = self.doc["match"]

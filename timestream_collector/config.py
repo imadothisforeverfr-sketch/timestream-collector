@@ -7,6 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS: dict = {
+    # false: nothing reaches Timestream. Finished files go to state\\held\\ instead, to look at first
+    "send": True,
     # which validator the inbox has: "timestream-2.0.1" (default, any build) or "confirmed" (the 2026-12-18
     # contract: 18v18, ocr, external_adapter). modes / kinds = None uses the confirmed lists built into contract.py
     "contract": {"profile": "timestream-2.0.1", "modes": None, "kinds": None,

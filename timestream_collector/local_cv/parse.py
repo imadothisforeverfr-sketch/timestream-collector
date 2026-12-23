@@ -35,7 +35,7 @@ HEADERS = (
     ("DAMAGE", "damageDealt"),
     ("ACCURACY", "accuracy"),
 )
-FALLBACK_ORDER = ("damageDealt", "healingGiven", "damageBlocked")  # when the header can't be read
+FALLBACK_ORDER = ("damageDealt", "damageBlocked", "healingGiven")  # when the header can't be read (accuracy, "45%", comes after)
 DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "D": "0", "I": "1", "l": "1", "|": "1", "S": "5", "s": "5", "B": "8", "Z": "2"})
 KDA_RE = re.compile(r"^(\w{1,3})\s*/\s*(\w{1,3})\s*/\s*(\w{1,3})$")
 
@@ -76,6 +76,11 @@ class Reading:
     stats: dict[str, int | float | None] = field(default_factory=dict)
     confidence: dict[str, float] = field(default_factory=dict)
     note: str = ""
+    match_id: str | None = None
+    map_type: str | None = None
+    hold: bool = False                     # more is still to be read off this scoreboard: don't settle on it yet
+    votes: int = 0                         # frames of this scoreboard the reading already sums up
+    skip: bool = False                     # nothing readable in this one frame of a scoreboard that is up
 
     def missing(self) -> list[str]:
         need = []
@@ -92,6 +97,12 @@ class Reading:
 
 def norm(s: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", s.upper())
+
+
+def is_18v18(text: str) -> bool:
+    """"BOUNTY ANNIHILATION (18 VS. 18)" and the like; OCR reads an 8 as a B now and then."""
+    u = text.upper()
+    return re.search(r"(?<!\d)1[8B]\s*(?:V|VS|X)\.?\s*1[8B](?!\d)", u) is not None
 
 
 def clean_num(text: str) -> tuple[int | None, bool]:
@@ -215,18 +226,16 @@ def parse(words: list[Word | dict], width: int, height: int, my_name: str = "",
             rd.confidence["result"] = 0.7
 
     # mode: the game's own wording; contract.normalize_mode maps it later
-    m = re.search(r"\b18\s*(?:V|VS|X)\.?\s*18\b", upper)
-    if m:
+    if is_18v18(upper):
         rd.mode_text, rd.confidence["mode"] = "18v18", 0.9
     elif "COMPETITIVE" in upper or "RANKED" in upper:
         rd.mode_text, rd.confidence["mode"] = "Competitive", 0.9
     elif "QUICK MATCH" in upper or "QUICK PLAY" in upper:
         rd.mode_text, rd.confidence["mode"] = "Quick Play", 0.9
 
-    for mp in NAMES["maps"]:
-        if norm(mp) in flat:
-            rd.map, rd.confidence["map"] = mp, 0.85
-            break
+    hit = [mp for mp in NAMES["maps"] if norm(mp) in flat]
+    if hit:
+        rd.map, rd.confidence["map"] = max(hit, key=len), 0.85
 
     dm = re.search(r"(?:DURATION|MATCH TIME|TIME|LENGTH)\s*:?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?", upper)
     if dm:

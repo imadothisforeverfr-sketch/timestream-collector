@@ -38,9 +38,11 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
 |---|---|
 | `--sample` | one valid test file to the inbox |
 | `--watch` | run `external_adapter` (if on) → `manual_import` → `local_cv` every `interval_sec` (1 s; 0.25 s once the scoreboard is up) until Ctrl+C |
+| `--watch --with-game` | the way Timestream starts it: no window, ends by itself about 20 s after Marvel Rivals closes, writes to `state\auto.log` (started over each time). Exit code 3 = another collector is already watching |
 | `--watch --timing` | the same, printing each poll's cost (grab, OCR band / full / kill feed, live) |
 | `--once` | run the adapters once (default `external_adapter` (if on) + `manual_import`) |
 | `--once --image shot.png` | read one saved scoreboard screenshot instead of the screen |
+| (setting) `"send": false` | in `collector.json`: finished files go to `state\held\` for you to look at, nothing reaches Timestream. `--inbox` overrides it |
 | `--status` | files waiting, in `done\`, in `rejected\`, `.tmp` leftovers, and the collector's own drafts / rejects |
 | `--validate FILE` | check a JSON file against the contract without sending it |
 | `--inbox PATH` | another inbox folder (created if missing) |
@@ -52,7 +54,14 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
 
 - Finds the game window by its title (like the taskbar does) and copies only that rectangle of the screen.
   The game's process is never opened; no game files, memory, logs, hooks or Overwolf.
-- Windows OCR reads the picture. It's the end-of-match scoreboard when **MEDALS** and **FINAL HITS** are both on
+- **The current scoreboard is read by its layout** (`local_cv\board.py`): the 12 rows and their columns sit at known
+  places, numbers are read by shape (`digits.py`), your row is the lilac one with gold numbers, and the map, map type
+  and match length come from the top right. On a window that isn't 16:9 (1680x1050) the board first shows at one size
+  and, after the splash, at another; both are read. Several frames vote; the match is held back up to 20 s until the
+  length and the other rows are in, and a splash over the board doesn't split it into two matches.
+- **18v18** (since 0.8.0): your own row, when it is among the 12 rows in view, with result, length and hero. No other rows, no `timeline`.
+- **What it doesn't read:** the game mode of a 6v6 match (the board doesn't say it; Competitive only when the ban phase was seen), and the scoreboard layout of seasons before September 2026.
+- Windows OCR reads the rest. It's the end-of-match scoreboard when **MEDALS** and **FINAL HITS** are both on
   screen. Columns come from the header (DAMAGE, HEALING, DAMAGE BLOCKED, FINAL HITS); if the header can't be
   read, the usual order is assumed and the file is flagged for review. The result comes from VICTORY / DEFEAT,
   or from the strip down the left edge (gold = win, blue = loss).
@@ -61,10 +70,9 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
   VICTORY, DEFEAT, DRAW, PROFICIENCY), while the scoreboard stays up, or every 15th poll. Measured on a
   1680x1050 window: a mid-match poll 41.6 ms → 16.2 ms; scoreboard showing → file written 3.0 s → 1.0 s (median).
 - Your row: the one with `local_cv.my_name`, else the one the game highlights (lighter lilac background, or gold
-  numbers). On a lossy screenshot Windows OCR could not read the highlighted row's orange numbers at all; that
-  gives a draft, never someone else's row.
-- Only **your** row is used. Other players' names and numbers help find the columns and are then dropped:
-  no lobby, no names (not even yours), no player IDs in the file.
+  numbers). When it can't be read you get a draft, never someone else's row.
+- The other 11 rows leave only as team, hero ID and numbers (`lobby`, `timeline`): no names (not even yours), no
+  player IDs. The corner line with the match ID also holds your player ID; that part is cut off before anything is kept.
 - States: IDLE → MATCH_END_BANNER → SCOREBOARD_STABLE → CONSENSUS_LOCKED (two frames agree) → EMIT_READY →
   COOLDOWN (nothing more until the scoreboard has gone).
 - Each file carries `source.method: "ocr"`, `source.confidence` (one number 0..1), `source.confidenceDetail`
@@ -72,27 +80,40 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
 - Missing your hero, the result or your row? Nothing is sent. A draft goes to `state\drafts\`: fill in what's
   missing (for example `"heroId": "1036"`), move it to `imports\`, run `--once`.
 - Hero names and map names come from `timestream_collector\local_cv\game_names.json` (a snapshot; add new ones
-  there). Heroes are portraits on the scoreboard, so if no hero name is written in your row set
-  `local_cv.default_hero` to the hero ID you play most; it is flagged for review.
+  there).
 
-### In-match events (contract 2.0.2, opt-in; checked on your own clip and screenshots, not yet on a live match)
+### Hero pictures
+
+Heroes are pictures on the scoreboard and in the kill feed. They are compared with **your own labelled captures** in
+`calibration\art\strip\<hero>.<n>.png` and `calibration\art\feed\<hero>.<n>.png` (git-ignored, none ship with this tool).
+Without a match the hero stays unknown, never a guess: that happens with skins nobody labelled yet. Pictures the live
+reader didn't know are kept in `state\unknown_art\` (scoreboard: `state\unknown_strips\`) so you can name them once; a skin known in one
+of the two places names the other by itself (`state\learned_art\`). If your own hero can't be read, set
+`local_cv.default_hero` to the hero ID you play most; it is flagged for review.
+
+### In-match events (opt-in; checked on your own clips and screenshots, not yet on a live match)
 
 Off by default, and it stays off even with `"local_cv": {"live": {"enabled": true}}` until the screen you play
-on (resolution + display scale) has a calibration profile that passed `--calibration-check`: see
-[calibration\README.md](calibration/README.md). Then the same window frames also feed `timestream_collector\local_cv\live.py`, and the next scoreboard file carries:
+on (resolution + display scale) has a calibration profile that passed `--calibration-check`, or
+is any other 16:9 to 16:10 size (the measured places are scaled to it, also when the size changes while it runs): see
+[calibration\README.md](calibration/README.md). Then the same window frames also feed `local_cv\track.py` (`live.py` for older HUDs), and the next scoreboard file carries:
 
 - **kill / death events** from the kill feed (top right): rows with **you**, which the game highlights white (the
   enemy's name in them is red: on the right = a kill you made, `victimHeroId`; on the left = your death,
   `killerHeroId`), or rows naming `my_name`. A highlighted row OCR misses is found by its white alone. Hero IDs come
-  from matching the other player's portrait (colour histogram) against your own crops in the profile's
-  `portraits\` (none ship with this tool; without them the hero is `null`). No name is kept; a row on screen for
+  from the hero pictures above (older HUDs: your crops in the profile's `portraits\`), else `null`. No name is kept; a row on screen for
   several frames counts once (OCR variants of one row too; two kills by one player differ in the victim).
 - **ult events** from the ult % box (bottom right; it turns yellow when ready; older HUDs: the ring): ready for
-  two frames = `ready`, then not = `used`.
+  two frames = `ready`; `used` when the number is low afterwards. While you're dead the game shows another player's
+  ult there: that isn't counted.
 - **positions** (`pos` with `"space": "minimap"`) only on HUDs with a minimap (`regions.minimap_roi`); the
   1680x1050 HUD measured has none, so its events carry no position.
 - **fight events** (`fight {end, result}`) from every kill-feed row's team (the killer's name pill: purple = your
-  team, dark red = the enemy): rows under 20 s apart are one fight; more kills for your team = win. Counts only.
+  team, dark red = the enemy): 2+ kills with gaps of at most 15 s are one fight; 2 more kills than them = win, 2 fewer = loss, else even.
+- **timeline** (new in 0.7.0, optional, only with the match length known): `lob` the 12 rows, `kl` every kill as teams,
+  rows and hero IDs, `ft` fights, `uc` your ult charge, `tm` team totals and your share, `rounds`, and `seen` = how much of
+  the match was watched and how many of its kills. "Alive" counts assume 12 s down after a death. Rules:
+  `contract.check_timeline`. Timestream needs a build that reads it; older ones ignore it.
 - **proficiency[]** when your hero's proficiency screen is on screen (`LV 12 ... 340 / 400`) and names the hero,
   sent with the next match. The Missions tab shows the hero only as art: nothing is read there.
 

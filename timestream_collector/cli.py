@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, compat, config, contract, inbox, sample
+from . import __version__, auto, compat, config, contract, inbox, sample
 from .adapters import REGISTRY
 from .ledger import Ledger
 from .router import Router
@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--adapter", action="append", choices=sorted(REGISTRY), help="adapter(s) to run (default manual_import)")
     ap.add_argument("--interval", type=float, help="seconds between --watch polls (default: local_cv.interval_sec)")
     ap.add_argument("--timing", action="store_true", help="with --watch: print what each poll cost (grab, OCR, in-match reading)")
+    ap.add_argument("--with-game", action="store_true",
+                    help="with --watch: end by itself when Marvel Rivals closes, and write to state\\auto.log (Timestream starts it this way)")
     ap.add_argument("--image", type=Path, help="local_cv: read this saved screenshot instead of the screen")
     ap.add_argument("--config", type=Path, help="settings file (default collector.json)")
     ap.add_argument("--profile", help="calibration profile <width>x<height>@<scale>, e.g. 1920x1080@100 (default: the game window's)")
@@ -69,8 +71,17 @@ def main(argv: list[str] | None = None) -> int:
         cfg = config.load(a.config)
         prof = compat.profile(cfg)
         state = a.state or config.ROOT / "state"
+        if a.watch and not auto.only_one():
+            print("another collector is already watching", file=sys.stderr)
+            return auto.ALREADY
+        if a.watch and a.with_game:
+            auto.log_to(state / "auto.log")
+        held = cfg.get("send", True) is not True and a.inbox is None      # "send": false in collector.json
+        box = state / "held" if held else a.inbox
+        if held and (a.sample or a.once or a.watch):
+            print(f"sending is off (\"send\": false in collector.json): files go to {box}, not to Timestream", file=sys.stderr)
         if a.sample:
-            print(inbox.write(sample.make(), a.inbox, "sample", prof))
+            print(inbox.write(sample.make(), box, "sample", prof))
         elif a.validate:
             doc = json.loads(Path(a.validate).read_text(encoding="utf-8-sig"))
             contract.validate(compat.apply(doc, prof), modes=prof.modes, kinds=prof.kinds)
@@ -86,8 +97,8 @@ def main(argv: list[str] | None = None) -> int:
             if a.image and "local_cv" not in names:
                 names = ["local_cv", *names]
             adapters = make_adapters(names, cfg, state, a.image)
-            ledger = Ledger(state, float(cfg["router"]["match_window_sec"]))
-            router = Router(adapters, a.inbox, prof, ledger, cfg, state)
+            ledger = Ledger(box if held else state, float(cfg["router"]["match_window_sec"]))
+            router = Router(adapters, box, prof, ledger, cfg, state)
             ext = router.ext
             if ext is not None and not ext.enabled and "external_adapter" in (a.adapter or []):
                 print(f"[external_adapter] off: {ext.why_off()}", file=sys.stderr)
@@ -98,7 +109,8 @@ def main(argv: list[str] | None = None) -> int:
                 active = [x.name for x in router.adapters if x.name != "external_adapter" or router.api_on]
                 print(f"watching with {', '.join(active)} every {interval:g}s (Ctrl+C to stop)")
                 try:
-                    watch(router, interval, max_polls=a.max_polls, timing=a.timing)
+                    watch(router, interval, max_polls=a.max_polls, timing=a.timing,
+                          stop=auto.GameGone() if a.with_game else None)
                 finally:
                     router.flush()   # held screen reads are sent, not lost
     except KeyboardInterrupt:

@@ -23,7 +23,7 @@ from timestream_collector import compat, contract  # noqa: E402
 from timestream_collector.adapters.local_cv import LocalCV  # noqa: E402
 from timestream_collector.cli import main, run_adapters  # noqa: E402
 from timestream_collector.ledger import Ledger  # noqa: E402
-from timestream_collector.local_cv import calibration as cal  # noqa: E402
+from timestream_collector.local_cv import calibration as cal, track  # noqa: E402
 from timestream_collector.local_cv import live, pngio  # noqa: E402
 from timestream_collector.local_cv.capture import Frame  # noqa: E402
 
@@ -339,7 +339,7 @@ class LiveGate(Base):
         with redirect_stderr(io.StringIO()) as err:
             list(a.poll())
         self.assertIsNone(a.tracker)
-        self.assertIn("hasn't passed", a.live_off)
+        self.assertIn("hasn't passed", err.getvalue())
         self.assertIn("stay off", err.getvalue())
 
     def test_passed_check_turns_it_on_for_that_screen_only(self):
@@ -352,11 +352,59 @@ class LiveGate(Base):
         self.assertIsNotNone(a.tracker)
         self.assertEqual(a.live_profile, KEY)
         self.assertEqual(a.tracker.c["arrow_rgb"], ARROW)
-        other = self.adapter([Frame(bytes(1280 * 720 * 4), 1280, 720)])   # another resolution: its own profile
-        with redirect_stderr(io.StringIO()):
+        other = self.adapter([Frame(bytes(1280 * 720 * 4), 1280, 720)])   # this profile has a minimap: not for other sizes
+        with redirect_stderr(io.StringIO()) as err:
             list(other.poll())
         self.assertIsNone(other.tracker)
-        self.assertIn("1280x720@100", other.live_off)
+        self.assertIn("1280x720@100", err.getvalue())
+
+    HUD = {"killfeed_roi": [0.76, 0.02, 0.995, 0.175], "ult_box": [0.893, 0.875, 0.976, 0.965], "minimap_roi": None}
+
+    def percent_hud(self, passed=True):
+        """The current HUD, measured at 1680x1050."""
+        d = self.base / "profiles" / "1680x1050@100"
+        d.mkdir(parents=True)
+        (d / "calibration.json").write_text(json.dumps({"regions": self.HUD, "check": {"passed": passed}}), encoding="utf-8")
+
+    def run_sizes(self, *sizes):
+        a = self.adapter([Frame(bytes(w * h * 4), w, h) for w, h in sizes])
+        with redirect_stderr(io.StringIO()) as err:
+            for _ in sizes:
+                list(a.poll())
+        return a, err.getvalue()
+
+    def test_any_16_9_or_16_10_size_works_from_one_measured_size(self):
+        self.percent_hud()
+        for w, h in ((1920, 1080), (2560, 1440), (3840, 2160), (2560, 1600), (1366, 768)):
+            a, said = self.run_sizes((w, h))
+            self.assertIsNotNone(a.tracker, f"{w}x{h}: {said}")
+            s = min(w / 1920, h / 1080)
+            x0, y0, x1, y1 = a.tracker.c["ult_box"]     # the same distance from the bottom right corner, in HUD units
+            for got, want in zip(((1 - x0) * w / s, (1 - y0) * h / s, (1 - x1) * w / s, (1 - y1) * h / s), (205.4, 150, 46.1, 42)):
+                self.assertAlmostEqual(got, want, delta=0.5)
+            y = a.tracker.c["killfeed_roi"]
+            self.assertAlmostEqual(y[1] * h / s, 24, delta=0.5)
+            self.assertAlmostEqual(y[3] * h / s, 210, delta=0.5)
+
+    def test_unknown_shapes_and_unchecked_profiles_stay_off(self):
+        self.percent_hud()
+        a, said = self.run_sizes((3440, 1440))
+        self.assertIsNone(a.tracker)
+        self.assertEqual(said.count("stay off"), 1)
+        self.percent_hud_unchecked()
+        self.assertIsNone(self.run_sizes((2560, 1440))[0].tracker)
+
+    def percent_hud_unchecked(self):
+        p = self.base / "profiles" / "1680x1050@100" / "calibration.json"
+        p.write_text(json.dumps({"regions": self.HUD, "check": {"passed": False}}), encoding="utf-8")
+
+    def test_a_new_size_while_running_keeps_the_match(self):
+        self.percent_hud()
+        a, _ = self.run_sizes((1920, 1080), (2560, 1600))
+        self.assertAlmostEqual((1 - a.tracker.c["ult_box"][1]) * 1600 / (2560 / 1920), 150, delta=0.5)
+        self.assertEqual(a.tracker.start, 100)          # the same tracker, from the first frame on
+        b, said = self.run_sizes((3440, 1440), (2560, 1440))
+        self.assertIsNotNone(b.tracker, said)           # a size that can't be read doesn't switch it off for good
 
     def test_bad_live_events_never_cost_the_match(self):
         score = json.loads((Path(__file__).parent / "fixtures" / "scoreboard_qp_1080p.json").read_text(encoding="utf-8"))["words"]
@@ -365,7 +413,8 @@ class LiveGate(Base):
         a = self.adapter([fr, fr], require_check=False)
         bad = [{"at": 5, "type": "kill", "data": {"victimHeroId": "1011", "byMe": True, "victimName": "Rival1"}}]
         box = Path(self.tmp.name) / "box"
-        with mock.patch.object(live.LiveTracker, "events", return_value=bad), redirect_stderr(io.StringIO()):
+        out = {"events": bad, "heroes": [], "timeline": None}
+        with mock.patch.object(track.MatchTracker, "finish", return_value=out), redirect_stderr(io.StringIO()):
             sent = sum(run_adapters([a], box, compat.LEGACY, Ledger(Path(self.tmp.name) / "state")) for _ in range(2))
         self.assertEqual(sent, 1)
         (doc,) = [json.loads(p.read_text(encoding="utf-8")) for p in box.glob("*.json")]

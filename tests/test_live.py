@@ -417,8 +417,9 @@ class AdapterLive(unittest.TestCase):
         kill = doc["events"][0]
         self.assertEqual(kill["pos"]["space"], "minimap")
         self.assertEqual(doc["proficiency"], [{"heroId": "1024", "level": 12, "points": 1153, "pointsToNext": 447}])
-        # the scoreboard says 12:41 and the match ended at t=112: the match started at 112 - 761
-        self.assertEqual(kill["at"], 104 - (112 - 761))
+        # the scoreboard says 12:41 and first came up at t=110 (that is the end, not the frame that
+        # confirmed it): the match started at 110 - 761
+        self.assertEqual(kill["at"], 104 - (110 - 761))
         text = json.dumps(doc)
         for name in (ME, "Rival", "Teammate"):
             self.assertNotIn(name, text)

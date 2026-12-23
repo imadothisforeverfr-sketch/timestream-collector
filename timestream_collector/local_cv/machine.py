@@ -4,7 +4,8 @@ IDLE -> MATCH_END_BANNER -> SCOREBOARD_STABLE -> CONSENSUS_LOCKED -> EMIT_READY 
 
 - MATCH_END_BANNER: VICTORY / DEFEAT or one of the scoreboard words is on screen, but not the whole scoreboard yet.
 - SCOREBOARD_STABLE: MEDALS and FINAL HITS are both on screen; waiting for a second frame.
-- CONSENSUS_LOCKED: two frames in a row gave the same result, hero and stat line (dual-frame consensus).
+- CONSENSUS_LOCKED: two frames in a row gave the same result, hero and stat line (dual-frame consensus). A reading
+  marked `hold` (the match length or the other rows aren't read yet) stays here until it isn't, or the scoreboard closes.
 - EMIT_READY: the locked reading is handed out once, as a match (complete) or a draft (hero, result or your row missing).
 - COOLDOWN: nothing more is emitted until the scoreboard has been gone for `clear_frames` frames and
   `cooldown_sec` has passed, so one scoreboard never makes two files.
@@ -69,6 +70,8 @@ class Machine:
             return None
 
         if not r.is_scoreboard:
+            if self._prev is not None and self._prev.hold and max(self._frames, self._prev.votes) >= 2:   # closed while still reading: use what's there
+                return self._emit(self._prev, now)
             self._prev, self._frames = None, 0
             self._go(BANNER if r.banner else IDLE)
             return None
@@ -83,7 +86,11 @@ class Machine:
             return None
 
         self._frames += 1
+        self._prev = r
         self._go(LOCKED)
+        return None if r.hold else self._emit(r, now)
+
+    def _emit(self, r: Reading, now: float) -> Emission:
         conf, review = score(r, self._frames)
         em = Emission(reading=r, complete=not r.missing(), needs_review=review, confidence=conf, frames=self._frames)
         self._go(READY)

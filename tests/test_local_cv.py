@@ -100,7 +100,7 @@ class ParseFixtures(unittest.TestCase):
 
     def test_no_header_falls_back_to_column_order(self):
         r = read("scoreboard_competitive_no_header", strip_rgb=(210, 170, 60))
-        self.assertEqual((r.stats["damageDealt"], r.stats["healingGiven"], r.stats["damageBlocked"]), (24512, 3210, 0))
+        self.assertEqual((r.stats["damageDealt"], r.stats["damageBlocked"], r.stats["healingGiven"]), (24512, 3210, 0))   # the game's order
         self.assertEqual(r.confidence["damageDealt"], 0.5)
         self.assertEqual((r.result, r.confidence["result"]), ("win", 0.7))   # from the gold strip
 
@@ -384,7 +384,8 @@ class Cli(unittest.TestCase):
         self.assertEqual(st["collector_drafts"], [])
         imp = self.root / "imports"
         imp.mkdir()
-        with mock.patch("timestream_collector.cli.REGISTRY", {"manual_import": lambda **_: ManualImport(imp)}):
+        with mock.patch("timestream_collector.cli.REGISTRY", {"manual_import": lambda **_: ManualImport(imp)}), \
+                mock.patch("timestream_collector.auto.only_one", return_value=True):     # your own collector may be running
             self.assertEqual(cli("--once", *self.common())[1].strip(), "0 file(s) sent")
             code, out, _ = cli("--watch", "--adapter", "manual_import", "--interval", "0", "--max-polls", "2", *self.common())
         self.assertEqual(code, 0)

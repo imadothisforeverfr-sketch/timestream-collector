@@ -118,7 +118,7 @@ class OptIn(Base):
 class Api(Base):
     def test_hit_writes_your_match_only(self):
         http = FakeHttp(json.loads((FIX / "api_match_history.json").read_text(encoding="utf-8")))
-        a = self.ext(http, season=4, limit=10, game_mode=1)
+        a = self.ext(http, season=4, limit=10, game_mode=1, backfill_hours=24 * 3650)   # the fixture's dates are fixed
         self.assertEqual(silent(self.router(a).run), 2)
         url, headers = http.calls[0]
         self.assertTrue(url.startswith(f"https://marvelrivalsapi.com/api/v2/player/{FIXTURE_UID}/match-history?"))
@@ -197,7 +197,7 @@ class Api(Base):
 
     def test_uid_mismatch_goes_to_state_rejected(self):
         http = FakeHttp(json.loads((FIX / "api_match_history_other_account.json").read_text(encoding="utf-8")))
-        self.assertEqual(silent(self.router(self.ext(http)).run), 0)
+        self.assertEqual(silent(self.router(self.ext(http, backfill_hours=24 * 3650)).run), 0)
         self.assertFalse(self.box.exists() and list(self.box.glob("*.json")))
         rej = self.state / "rejected"
         self.assertEqual(sorted(p.name for p in rej.iterdir()),

@@ -1,6 +1,113 @@
 # Timestream Collector: handoff
 
-## START HERE
+## START HERE (2026-12-23: v0.8.1, committed locally, not on GitHub yet)
+
+**New in 0.8.1 (user: only the record arrived, no fights / review; "make sure it automatically detects the games resolution"):**
+- Why: the game now runs at 2560x1440 and only 1680x1050 had a profile, so in-match reading switched itself off.
+  `calibration.scaled_settings` works the places out for any 16:9 to 16:10 window from the profile that passed its check
+  (the HUD hangs on the right / top / bottom edge, in units of min(w/1920, h/1080)). Another size while running is followed
+  too. Other shapes (ultrawide) stay off for in-match reading. Seen live at 2560x1440: kills, own kills, ult charge, ults.
+- Match ID at 2560x1440: Windows' OCR drops it because of the underscores; `board.no_underscores` paints them over.
+- New skins name themselves (`MatchTracker._learn`): the kill feed's picture names the scoreboard's and the other way round,
+  kept in `state\learned_art`. Scoreboard pictures nobody knows go to `state\unknown_strips`.
+- Backup before: `Timestream-Collector-backups\2026-12-23-before-sizes\`.
+- Hero shown twice on one team (the game itself had that wrong on 2026-12-23): left unnamed on both rows. An extra hero on a row
+  needs two sightings. New labels: Star-Lord, Iron Fist, Elsa Bloodstone skins.
+- Domination with only one round seen: the round gets no result (it said "round 1 won").
+- **Live, 2026-12-23, 2560x1440, sizes scaled from 1680x1050:** a 16:26 win on Celestial Husk read in full: board, 12 rows,
+  12 fights, 7 of 11 deaths, 3 ults, ult charge. 107 of 144 kills (74 %; a match score needs 80 %). Three hero names corrected by hand.
+- Second live match: Birnin T'Challa, win, 7:45, sent by itself; 38 of 47 kills (81 %).
+- **Mode:** the loading screen says "QUICK MATCH - DOMINATION" (`board.read_card_mode`); used when that card was up less than 7 minutes
+  before the match clock started. At the real 2560x1440 the dash and "DOMINATION" come out misread ("NDMINATION"), so the first
+  version only worked on half-size pictures: close is now enough, and two letter sizes are tried. Two real pictures read right at five
+  sizes; not yet seen live end to end. "COMPETITIVE - ..." is a guess: no ranked loading screen seen yet.
+- Third live match (0.6 s feed): Celestial Husk, win, 9:14, 52 of 62 kills (84 %), match ID read. On a recorded match: 101 kills at
+  every 0.5 s, 95 at 1 s, 87 at 2 s.
+- **Kill feed in fights:** the corner alone is read every 0.6 s while kills are coming in (`_feed_only`).
+- **Tab scoreboard** (`board.read_tab`): K/D/A of all twelve and your own damage, blocked, healing, accuracy; checked on six real pictures.
+- **No end scoreboard** (a match was lost that way on 2026-12-23: the user left at the line-up): result, map and length come from the
+  line-up, the numbers from the last Tab view (at most 3 minutes before the end) plus your kills and deaths seen after it, marked
+  needs_review (`_no_board`). Tested with made-up screens only. Without a late look at Tab nothing is sent and the log says so.
+
+**New in 0.8.0 (user: "everything should be automatic"):**
+- `--watch --with-game` (`auto.py`): Timestream starts it when Marvel Rivals opens (`src\Auto206.cs` there, checks every 10 s,
+  gives up after 3 failures until the game was closed). It ends itself ~20 s after the game closes. Only program NAMES are looked at.
+  Only one `--watch` runs at a time (a second one exits with code 3). What it says is in `state\auto.log`.
+- 18v18 boards: `board.read_own18` reads your gold row (one saved 1280x720 picture: every number of that row right).
+  The mode words are read even when OCR makes an 8 a B. No timeline and no other rows for 18v18.
+- Checked and ruled out: the last number of the match ID is NOT the mode (Quick Play and Competitive both use 11 and 12).
+- 183 tests pass. NOT tried in a real match. Backup of the state before: `Timestream-Collector-backups\2026-12-22-before-auto\`.
+
+**State of 0.7.0, still true:** 172 tests passed then, the 1680x1050 screen check passes, three clips gave complete match files. NOT tried in a real match. Nothing committed, published or sent to Timestream's inbox.
+
+**Settings:** live reading is ON, `"send": true` in `collector.json` (2026-12-22, user's go): finished matches go to Timestream's inbox.
+Timestream reads `timeline` since 2026-12-22 (late evening), so the real test match is next.
+`interval_sec` is 2 there (the example says 1): 1 is better for the match, the board is first up for only ~3 s.
+
+**Goal:** supply what Timestream 2.0.6's match page needs. User, 2026-12-22: nothing (collector or Timestream) is
+published until the collector catches up with the app. Limits: own screen pixels only, no game files / logs /
+memory, no other players' names or IDs, no rivalsvision.com/api, don't edit `C:\xprogram\Timestream` from here.
+
+**Done this evening:**
+- The last failing test was out of date: the match ends at the first scoreboard frame, not the second.
+- Bug: on a 16:10 window (the user's 1680x1050) the board first shows 11 % bigger (sized by height), after the splash
+  sized by width. Only the second size was read. `board.scales` tries both; 12-18 18-36 now reads from its first second.
+- Bug: a false "ult used": while dead, the HUD shows another player's lit ult box. `MatchTracker._not_yours`, plus the charge
+  number right after a death is ignored.
+- Bug: your row in `lob` could differ from `me` (healing 13901 against the real 33903 in a blurry clip). It now follows `me`.
+- `tests\test_match_page.py`: 30 tests (numbers, board, feed, tracker, timeline rules, hold / skip / votes, splash,
+  `send`). With the first two fixes switched off, exactly the 3 tests for them fail.
+- `sample.py` has a `timeline`; README, `collector.example.json`, version 0.7.0.
+
+**Clips (read against the picture):**
+- 10-12 14-00: the first with kills AND a settled board: all 12 rows right by eye, 5 kills, 2 own deaths, 1 fight, 1 ult
+  (the ult checked against the picture, the kills not one by one). 5 of 70 kills, because the clip only holds the last 50 s.
+- 12-13 01-03 and 12-18 18-36: complete files (own row, map, length, 12 rows; no kills in them).
+- 09-11 20-32 and 10-12 12-20: the clip ends ~2 s into the board, so no result: a draft, as it should be.
+- 05-02 14-18: its row can't be read because that season's board had another layout (K/D/A ~120 px further left). Not a bug.
+- 06-07 is the Tab board, 07-06 an old match opened from the history: neither gives a match file.
+
+**Known gaps:**
+- 18v18: only your own row, and only when it is among the 12 rows in view (proven on one picture).
+- Quick Play reads as "Other"; Competitive only when OCR catches "Ban" (missed on 12-18).
+- Heroes with a skin nobody labelled stay unknown (1 or 2 per board in the clips). Ultron has no picture.
+- Positions, other players' ults: not on screen.
+- A full board takes ~0.9 s to read (2-3 s with several clip runs at once).
+
+**Files changed:** see `git status`; everything since commit 4551810 is uncommitted. Backup of v0.6.0:
+`C:\xprogram\Timestream-Collector-backups\2026-12-22-before-match-page\` (no `send` switch: it WOULD send).
+
+**Timestream import side: DONE 2026-12-22 (late evening), all five points below** (`src\Timeline206.cs` in Timestream, rules in its
+`docs\INGEST_CONTRACT.md`, "`timeline`"). The three clip files and the `--sample` file were read by it and drawn. Two rules to keep in mind here:
+a timeline with anything wrong in it is left out whole, and with under 80 % of the kills seen the game gets no match score.
+The list, kept for the shapes:
+Where, from reading the app's code (read only, line numbers may have moved): `ExternalIngestSource` in `src\Ingest17.cs`
+drops unknown root keys; `src\Capture202.cs` (around 138 and 154) already merges `IngestResult.Replay` into the saved match;
+`HasFull206` in `src\Match206.cs` needs `ft` non-empty and more than one `lob` row.
+1. Accept optional top-level `timeline` {v, lob, kl, ft, uc, tm, rounds, seen}; clean it (rules: `contract.check_timeline`)
+   and store lob / kl / ft / uc / tm / rounds under those names, as `IngestResult.Replay` does. Today it is ignored, so
+   the full match page won't show. Don't set `rv` (it drives the replay upgrade logic in `src\Pass202.cs`).
+   Shapes (times in seconds from match start; rows are indexes into `lob`, -1 = unknown):
+   - `v`: 1. `lob`: [{s 1 = your team / 0, me 1/0, h [hero IDs], k, d, a, fh final hits, dmg, heal, blk, fk first kills,
+     fd first deaths, kw kills in won fights}], any unread number is left out.
+   - `kl`: [[time, 1 = enemy died / -1 = ally died, killer row, victim row, killer hero ID or "", victim hero ID or ""]].
+   - `ft`: [{s start, e end, w 1 win / 0 loss / -1 even, us kills, th their kills}]. `uc`: [[time, ult percent]].
+   - `tm`: {us, them team final hits; kp, dmg, heal = your share in %}. `rounds`: [{at, w 1/0 only when known}].
+   - `seen`: {from, to, gap seconds not watched, kills seen, of total or null}.
+2. Missing values are absent, not 0: fight damage / healing / ults, damage taken, others' ults. Show a dash, not "0 v 0".
+3. Wording such as "not in the file" and "from the replay file" needs a screen-read version.
+4. Show `seen` (from, to, gap, kills seen of total) when only part of a match was watched.
+5. Already accepted: even fights, us / them / open, death us / them / life, ult team / us / them, `match.matchId`.
+
+**Next steps, in order:**
+1. Done: Timestream reads `timeline`.
+2. One real match at 1680x1050 (sending is on): just play with Timestream open (it starts the collector), press Tab once or twice, leave
+   the end scoreboard up about 10 s, compare the file with what happened.
+3. Commit and publish only on the user's word.
+
+**Waiting on the user:** one real match; commit go-ahead. `my_name` is optional.
+
+## Before this: v0.6.0 (2026-12-18)
 
 **Goal:** a separate tool that feeds Timestream through its `match-ingest.v1` inbox
 (`%AppData%\Timestream\inbox\`), with no coupling to Timestream's code, repo or release zip. Same code for the
@@ -89,6 +196,10 @@ earlier API items (key + `own_uid`, reading MarvelRivalsAPI.com's terms).
 
 ## Log
 
+- 2026-12-22 (evening): v0.7.0: 16:10 first scoreboard, false ult while dead, own row in `lob`; 30 new tests (172), screen
+  check passes, first clip with kills and an end scoreboard in one file.
+- 2026-12-22: match page work, stopped partway: digit, hero art, board, kill feed and match tracker modules; adapter
+  half integrated; 141 of 142 tests pass; `send` switch added and set to false; not run live.
 - 2026-12-18: v0.6.0: live read calibrated on the user's screenshots + clips (1680x1050 profile passes), ult box,
   white-highlight own rows, hue sides, histogram portraits, band triage OCR, 1 s / 0.25 s polls; post-match
   3.0 s -> 1.0 s; 142 tests.
@@ -103,12 +214,9 @@ earlier API items (key + `own_uid`, reading MarvelRivalsAPI.com's terms).
 
 ## Parent Session Handoff
 
-- **Version:** Timestream-Collector v0.6.0, uncommitted (with v0.5.0; v0.4.0 = commit 2ffc034).
-- **Tests:** 142 pass on `.venv` (122 before; +20 across test_live / test_calibration / new test_speed).
-- **Contract changes:** none. Same extra fields as v0.5.0 (`events[].hint`, `source.liveDropped`, dry-run
-  `source.calibration`).
-- **Live check:** `--calibrate` and `--calibration-check --profile 1680x1050@100` on the user's frames and clip:
-  PASSED (exit 0), 10/10 frames; clip 0-177 s gives kills 1, deaths 0, ult_ready 0, fights 3. Nothing written to
-  the inbox. Not yet run during a real match.
-- **Blockers:** own-row OCR on the scoreboard unproven on a lossless grab (lossy screenshot: unreadable -> draft);
-  a real match with live on; commit go-ahead.
+- **Version:** v0.7.0, uncommitted, on top of commit 4551810.
+- **Tests:** 172 of 172 pass; `--calibration-check` for 1680x1050@100 passes.
+- **Contract changes:** new optional top-level `timeline`; death `us` / `them` / `life`, ult `team` / `us` / `them`, fight `us` / `them` /
+  `open` and result `even` (Timestream already reads those).
+- **Live check:** none in a real match; three clips gave complete files. Nothing written to the inbox.
+- **Blockers:** the Timestream import change, then one real match.

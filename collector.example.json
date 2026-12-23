@@ -1,4 +1,5 @@
 {
+  "send": true,
   "contract": {
     "profile": "confirmed",
     "modes": null,

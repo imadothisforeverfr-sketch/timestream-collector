@@ -546,6 +546,34 @@ def check(base: Path, key: str, ocr=None, my_name: str = "", out: Path | None = 
     return {"profile": key, "passed": ok_all, "frames": results, "problems": problems, "out": str(o)}
 
 
+def rescale(box: list, frm: tuple[int, int], to: tuple[int, int]) -> list:
+    """A region measured on one window size, for another. The HUD is drawn in units of the smaller of width / 1920 and
+    height / 1080 and hangs on the edges of the window: here the right one, and the top or the bottom, whichever is nearer."""
+    (w0, h0), (w1, h1) = frm, to
+    s = min(w1 / 1920, h1 / 1080) / min(w0 / 1920, h0 / 1080)
+    kx, ky = w0 * s / w1, h0 * s / h1
+    x = lambda v: 1 - (1 - v) * kx
+    y = (lambda v: v * ky) if box[1] + box[3] < 1 else (lambda v: 1 - (1 - v) * ky)
+    return [round(min(1.0, max(0.0, f(v))), 4) for f, v in ((x, box[0]), (y, box[1]), (x, box[2]), (y, box[3]))]
+
+
+def scaled_settings(base: Path, width: int, height: int) -> tuple[dict | None, live.PortraitMatcher | None, str]:
+    """(settings, portraits, the profile used) for a window size nobody measured, from a profile that passed its check.
+    Only for HUDs with the ult % box and without a minimap; those are the ones whose places are known on every size."""
+    d = base / "profiles"
+    for p in sorted(d.iterdir()) if d.is_dir() else []:
+        if not KEY_RE.match(p.name):
+            continue
+        s, pm, _why = live_settings(base, p.name)
+        if s is None or not s["ult_box"] or s["minimap_roi"]:
+            continue
+        prof = Profile(base, p.name)
+        for k in ("killfeed_roi", "ult_box"):
+            s[k] = rescale(s[k], (prof.width, prof.height), (width, height))
+        return s, pm, p.name
+    return None, None, ""
+
+
 def live_settings(base: Path, key: str) -> tuple[dict | None, live.PortraitMatcher | None, str]:
     """(settings, portraits, why) for live capture on this screen. settings None = stay off, with why."""
     try:

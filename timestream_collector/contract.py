@@ -37,9 +37,15 @@ RETIRED_ME = ("killMatrix",)
 EVENT_TYPES = ("kill", "death", "assist", "ult", "round", "objective", "note", "fight")
 # the only data keys each event may carry: no names (yours or anyone's), no IDs other than hero IDs
 EVENT_DATA_KEYS = {
-    "kill": ("victimHeroId", "byMe"), "death": ("killerHeroId", "cause"), "ult": ("state",),
-    "round": ("n", "result"), "objective": ("text",), "note": ("text",), "fight": ("end", "result"),
+    "kill": ("victimHeroId", "byMe"), "death": ("killerHeroId", "cause", "us", "them", "life"),
+    "ult": ("state", "team", "us", "them"),
+    "round": ("n", "result"), "objective": ("text",), "note": ("text",), "fight": ("end", "result", "us", "them", "open"),
 }
+# "timeline": what the scoreboard and the kill feed say about the whole match, as teams, hero IDs and row numbers.
+# Shapes and limits are Timestream's own saved-match keys (lob, kl, ft, uc, tm, rounds); check_timeline() has the rules.
+TIMELINE_KEYS = ("v", "lob", "kl", "ft", "uc", "tm", "rounds", "seen")
+LOB_KEYS = ("s", "me", "h", "k", "d", "a", "fh", "dmg", "heal", "blk", "fk", "fd", "kw")
+FIGHT_RESULTS = ("win", "loss", "even")
 DEATH_CAUSES = ("picked first", "staggered", "traded", "enemy ult", "out of position", "caught alone", "no escape")
 PROF_KEYS = ("heroId", "level", "points", "pointsToNext")
 MAX_PROF_ROWS = 60
@@ -107,18 +113,34 @@ def kill_event(at: float, victim_hero_id: str | None = None, pos: dict | None = 
     return e
 
 
-def death_event(at: float, killer_hero_id: str | None = None, cause: str | None = None, pos: dict | None = None) -> dict:
-    """You died. Hero ID only: the killer's name never leaves this tool."""
+def _opt(d: dict, **kw: Any) -> dict:
+    """The facts a reader knows; the ones it doesn't stay out (never 0)."""
+    d.update({k: v for k, v in kw.items() if v is not None})
+    return d
+
+
+def death_event(at: float, killer_hero_id: str | None = None, cause: str | None = None, pos: dict | None = None,
+                us: int | None = None, them: int | None = None, life: float | None = None) -> dict:
+    """You died. Hero ID only: the killer's name never leaves this tool. us / them = players alive on each side just
+    before it (you included), life = seconds you had been alive."""
     e = {"at": round(float(at), 1), "type": "death",
-         "data": {"killerHeroId": killer_hero_id if is_hero_id(killer_hero_id) else None,
-                  "cause": cause if cause in DEATH_CAUSES else None}}
+         "data": _opt({"killerHeroId": killer_hero_id if is_hero_id(killer_hero_id) else None,
+                       "cause": cause if cause in DEATH_CAUSES else None}, us=us, them=them, life=life)}
     if pos:
         e["pos"] = pos
     return e
 
 
-def fight_event(start: float, end: float, result: str) -> dict:
-    return {"at": round(float(start), 1), "type": "fight", "data": {"end": round(float(end), 1), "result": result}}
+def ult_event(at: float, state: str, team: int | None = None, us: int | None = None, them: int | None = None) -> dict:
+    """Your ult is ready / was used; team = your team's kills while it ran."""
+    return {"at": round(float(at), 1), "type": "ult", "data": _opt({"state": state}, team=team, us=us, them=them)}
+
+
+def fight_event(start: float, end: float, result: str, us: int | None = None, them: int | None = None,
+                opened: int | None = None) -> dict:
+    """us / them = kills by each side; opened = 1 your kill was the first, -1 you were the first down on your team."""
+    return {"at": round(float(start), 1), "type": "fight",
+            "data": _opt({"end": round(float(end), 1), "result": result}, us=us, them=them, open=opened)}
 
 
 def clean_proficiency(rows: Any) -> tuple[list[dict], int]:
@@ -145,7 +167,7 @@ def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, 
           hero_ids: list[str], source_version: str | None = None, match: dict | None = None,
           me: dict | None = None, lobby: list | None = None, events: list | None = None,
           method: str | None = None, confidence: dict | None = None, needs_review: bool | None = None,
-          proficiency: list | None = None) -> dict:
+          proficiency: list | None = None, timeline: dict | None = None) -> dict:
     """Assemble a match-ingest.v1 document. Unknown stats stay None. Lobby rows lose any UID.
     `mode` may be any game mode text ("18v18", "Quick Match"...): normalize_mode() maps it."""
     if ended_at.tzinfo is None:
@@ -179,6 +201,8 @@ def build(*, source_name: str, source_kind: str, ended_at: datetime, mode: str, 
     rows, _skipped = clean_proficiency(proficiency)
     if rows:
         doc["proficiency"] = rows
+    if timeline:
+        doc["timeline"] = timeline
     return doc
 
 
@@ -336,6 +360,8 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
         for i, r in enumerate(prof):   # Timestream skips bad rows; anything this tool sends is already clean
             if isinstance(r, dict) and set(r) - set(PROF_KEYS):
                 raise ContractError(f"proficiency[{i}] has keys other than {', '.join(PROF_KEYS)}")
+    if doc.get("timeline") is not None:
+        check_timeline(doc["timeline"])
     if len(dumps(doc).encode("utf-8")) > MAX_BYTES:
         raise ContractError("over 512 KB")
 
@@ -363,8 +389,50 @@ def _check_event_data(e: dict) -> None:
     if t == "fight":
         if not _num(d.get("end")) or d["end"] < e["at"]:
             raise ContractError('fight event needs data.end (seconds) >= "at"')
-        if d.get("result") not in ("win", "loss"):
-            raise ContractError('fight event result must be "win" or "loss"')
+        if d.get("result") not in FIGHT_RESULTS:
+            raise ContractError('fight event result must be "win", "loss" or "even"')
+        if d.get("open") not in (None, -1, 0, 1):
+            raise ContractError("fight event open must be 1, 0 or -1")
+    for k in ("us", "them", "team", "life"):
+        if d.get(k) is not None and (not _num(d[k]) or d[k] < 0):
+            raise ContractError(f"{t} event {k} must be a number >= 0")
+
+
+def check_timeline(tl: Any) -> None:
+    """Closed on purpose: only these keys, only numbers and hero IDs, so no name can be in it anywhere."""
+    def bad(why: str) -> None:
+        raise ContractError("timeline." + why)
+    if not isinstance(tl, dict) or tl.get("v") != 1 or set(tl) - set(TIMELINE_KEYS):
+        bad("v must be 1, with no other keys than " + ", ".join(TIMELINE_KEYS))
+    lob = tl.get("lob") or []
+    if len(lob) > 24:
+        bad("lob has more than 24 rows")
+    for r in lob:
+        if set(r) - set(LOB_KEYS) or r.get("s") not in (0, 1) or r.get("me") not in (0, 1) or not all(is_hero_id(h) for h in r.get("h", [])):
+            bad("lob rows need s, me, h (hero IDs) and known number keys")
+        if any(not _int(r[k]) or r[k] < 0 for k in r if k != "h"):
+            bad("lob numbers must be whole and >= 0")
+    if sum(r["me"] for r in lob) > 1:
+        bad("lob has more than one row of yours")
+    if len(tl.get("kl") or []) > 1000 or len(tl.get("ft") or []) > 200 or len(tl.get("uc") or []) > 1500 or len(tl.get("rounds") or []) > 10:
+        bad("too many kl, ft, uc or rounds")
+    for k in tl.get("kl") or []:
+        if len(k) != 6 or not _num(k[0]) or not 0 <= k[0] < 7200 or k[1] not in (1, -1) \
+                or any(not _int(i) or not -1 <= i < max(1, len(lob)) for i in k[2:4]) or any(h != "" and not is_hero_id(h) for h in k[4:]):
+            bad("kl rows are [seconds, 1 or -1, killer row, victim row, killer hero, victim hero]")
+    for f in tl.get("ft") or []:
+        if set(f) != {"s", "e", "w", "us", "th"} or not all(_num(v) for v in f.values()) or not 0 <= f["s"] <= f["e"] < 7200 or f["w"] not in (1, 0, -1):
+            bad("ft rows are {s, e, w, us, th}")
+    for c in tl.get("uc") or []:
+        if len(c) != 2 or not _num(c[0]) or not 0 <= c[0] < 7200 or not _num(c[1]) or not 0 <= c[1] <= 100:
+            bad("uc rows are [seconds, percent]")
+    for name, keys in (("tm", {"us", "them", "kp", "dmg", "heal"}), ("seen", {"from", "to", "gap", "kills", "of"})):
+        d = tl.get(name) or {}
+        if set(d) - keys or any(v is not None and (not _num(v) or v < 0) for v in d.values()):
+            bad(name + " holds only " + ", ".join(sorted(keys)))
+    for r in tl.get("rounds") or []:
+        if set(r) - {"at", "w"} or not _num(r.get("at")) or r["at"] < 0 or r.get("w") not in (None, 0, 1):
+            bad("rounds rows are {at, w}")
 
 
 def dumps(doc: dict) -> str:
