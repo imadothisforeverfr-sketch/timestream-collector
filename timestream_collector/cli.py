@@ -1,13 +1,14 @@
-"""Command line: --sample, --once, --watch, --status, --validate, --calibrate, --calibration-check."""
+"""Command line: --import-me, --sample, --once, --watch, --status, --validate, --inspect-replay, --calibrate, --calibration-check."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
-from . import __version__, auto, compat, config, contract, inbox, sample
+from . import __version__, auto, baseline, compat, config, contract, inbox, sample
 from .adapters import REGISTRY
 from .ledger import Ledger
 from .router import Router
@@ -47,8 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--sample", action="store_true", help="write one valid test file to the inbox")
     g.add_argument("--once", action="store_true", help="run the adapters once")
     g.add_argument("--watch", action="store_true", help="run the adapters every few seconds")
+    g.add_argument("--import-me", metavar="ID", nargs="?", const="", help="once: your own past games, ranks and usual numbers from your public "
+                   "rivalstracker page and RivalsData (ID = your player ID; left out: TIMESTREAM_COLLECTOR_UID or own_uid)")
+    ap.add_argument("--again", action="store_true", help="with --import-me: fetch it once more")
     g.add_argument("--status", action="store_true", help="list waiting / done / rejected files")
     g.add_argument("--validate", metavar="FILE", help="check a JSON file against the contract without sending it")
+    g.add_argument("--inspect-replay", metavar="PATH", type=Path,
+                   help="say what your own replay file or export is and what can be read from it (read only, nothing sent)")
     g.add_argument("--calibrate", action="store_true",
                    help="in-match reading: measure calibration\\profiles\\<profile>\\mid_match_ref.png (writes nothing to the inbox)")
     g.add_argument("--calibration-check", action="store_true",
@@ -86,8 +92,13 @@ def main(argv: list[str] | None = None) -> int:
             doc = json.loads(Path(a.validate).read_text(encoding="utf-8-sig"))
             contract.validate(compat.apply(doc, prof), modes=prof.modes, kinds=prof.kinds)
             print("ok")
+        elif a.inspect_replay:
+            from . import replay_parser
+            print(json.dumps(replay_parser.read(a.inspect_replay), indent=2))
         elif a.calibrate or a.calibration_check:
             return calibration_cmd(a, cfg)
+        elif a.import_me is not None:
+            return import_me(a, cfg, state)
         elif a.status:
             print(json.dumps(status(a.inbox, state), indent=2))
         else:
@@ -121,6 +132,15 @@ def main(argv: list[str] | None = None) -> int:
     except (contract.ContractError, inbox.InboxError, ValueError, OSError, RuntimeError) as ex:   # CalibrationError too
         print(f"error: {ex}", file=sys.stderr)
         return 1
+    return 0
+
+
+def import_me(a, cfg: dict, state: Path, fetch=baseline.get, ask=baseline.post) -> int:
+    """--import-me: one time. Writes state\\baseline.json; the last line is a small JSON answer for Timestream's own screen."""
+    uid = a.import_me or os.environ.get("TIMESTREAM_COLLECTOR_UID") or cfg.get("own_uid") or ""
+    b, fresh = baseline.run(uid, state, fetch, again=a.again, ask=ask)
+    print(json.dumps({"ok": True, "fresh": fresh, "games": len(b["games"]), "seasons": len(b["seasons"]), "from": b["from"],
+                      "heroes": len({h for part in b["heroes"].values() for h in part})}))
     return 0
 
 

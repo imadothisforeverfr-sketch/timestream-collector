@@ -65,6 +65,32 @@ def ink(rgb: np.ndarray, w_units: float) -> np.ndarray:
     return np.clip(d / max(hi, 60.0) * 1.15 - 0.1, 0, 1)
 
 
+def ink_gold(rgb: np.ndarray, w_units: float) -> np.ndarray:
+    """Like ink(), for your own row: gold has more red and green than blue, the lilac behind it far less, whatever shows through."""
+    a = resize(rgb, int(w_units * K), int(CELL_H * K))
+    d = np.minimum(a[..., 1], a[..., 2]) - a[..., 0]
+    lo, hi = float(np.median(d)), float(np.percentile(d, 98))
+    return np.clip((d - lo) / max(hi - lo, 50.0) * 1.15 - 0.1, 0, 1)
+
+
+def read_gold(rgb: np.ndarray, w_units: float, weight: str = "regular", pct: bool = False, nmax: int = 6) -> tuple[int | None, float]:
+    """A number of your own row, read three ways: what two of them agree on is sure; one alone against the others is not."""
+    got = [read(f(rgb, w_units), weight, pct, nmax) for f in (ink_gold, ink, ink_local)]
+    votes: dict[int, list[float]] = {}
+    for v, q in got:
+        if v is not None:
+            votes.setdefault(v, []).append(q)
+    if not votes:
+        return None, max(q for _v, q in got)
+    top = sorted(votes.items(), key=lambda x: (-len(x[1]), -max(x[1])))
+    v, qs = top[0]
+    if len(top) == 1:
+        return v, max(qs)
+    if len(qs) < 2 and max(qs) - max(top[1][1]) < 0.08:
+        return None, round(max(qs) - 0.4, 2)
+    return v, round(max(qs) * len(qs) / sum(len(x) for x in votes.values()), 2)
+
+
 def layout(n: int, pct: bool = False) -> tuple[list[float], float]:
     x, out = 0.0, []
     for i in range(n):
@@ -193,13 +219,18 @@ def read_clock(rgb: np.ndarray, w_units: float, h_units: float) -> tuple[int | N
 # ------------------------------------------------------------------ your ult charge, the big white number bottom right
 
 ULT_BOX = (196, 124, 56, 60)    # units from the right and bottom edges: left, top, right, bottom
-ULT_K = 1.32                    # cell pixels per unit: brings the number to the clock digits' size
+ULT_K = (1.2, 1.32)              # cell pixels per unit: brings the number to the clock digits' size. The game draws it a tenth taller on a
+                                 # 16:9 screen than on 16:10; read at the wrong size every 8 is a 6 and 10 is 11
 
 
 def read_percent(rgb: np.ndarray, w_units: float, h_units: float) -> tuple[int | None, float]:
     """(0..99, confidence) of the white number in the ult box, or (None, score): no number there (ult ready, dead,
-    a menu) or not clear."""
-    a = resize(rgb, int(w_units * ULT_K), int(h_units * ULT_K))
+    a menu) or not clear. Read at both sizes the number can have; the one that fits better counts."""
+    return max((_percent(rgb, w_units, h_units, k) for k in ULT_K), key=lambda r: (r[0] is not None, r[1]))
+
+
+def _percent(rgb: np.ndarray, w_units: float, h_units: float, k: float) -> tuple[int | None, float]:
+    a = resize(rgb, int(w_units * k), int(h_units * k))
     c = np.clip((a.min(2) - 150) / 70, 0, 1)
     if c.mean() < 0.01:
         return None, 0.0

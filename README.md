@@ -49,9 +49,9 @@ The two are separate programs that share nothing but that file.
 
 ## Known issues
 
-Current limitations, as of version 0.9.2.
+Current limitations, as of version 0.9.4.
 
-- The end scoreboard is the reliable part. The kill feed isn't complete: in real matches so far it caught between 74 and 84 of every 100 kills. Timestream shows how much was seen.
+- The end scoreboard is the reliable part. The kill feed isn't complete: in real matches so far it caught between 74 and 84 of every 100 kills. In seven later Quick Play games it caught 380 of 394. Timestream shows how much was seen.
 - 16:9 and 16:10 screens work. Ultrawide (21:9 and 32:9) is new and has only been tried with test pictures, not yet in a real match.
 - The game has to be in English.
 - If you leave before VICTORY or DEFEAT is on screen, that match isn't saved. If you leave after it but before the scoreboard, your numbers are only known if you had Tab open in the last 3 minutes. Timestream 3.0.2 or newer lists the match either way.
@@ -63,6 +63,7 @@ Current limitations, as of version 0.9.2.
 ## Privacy and the game
 
 - **Only the screen.** No game memory, no game files or logs, nothing injected, nothing drawn over the game, no keys pressed. It looks at the list of running programs only to see whether the game is open.
+- **One exception, off unless you turn it on:** with `enrich` on in `collector.json`, it also looks for your own saved replay file of the match in the game's replay folder. It only reads, and it leaves an encrypted file alone. So far the game has not been seen to leave such a file.
 - **No names.** Other players are kept as team, hero and numbers. No player names or player IDs go into a match file, not even yours.
 - **Nothing is sent.** Match files stay on your PC. The collector makes no internet connections unless you set up the optional [match history lookup](docs/TECHNICAL.md#your-match-history-from-marvelrivalsapicom-external_adapter-opt-in) yourself.
 - **Kept on your PC:** a short log, a list of matches already sent, and small pictures of heroes it couldn't recognize, all in the collector's `state` folder. Such a picture is about the size of a thumbnail and can catch the edge of a name next to it.

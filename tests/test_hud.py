@@ -74,6 +74,14 @@ class MatchId(unittest.TestCase):
         for mid, end in ((None, 1), ("5513818_1798009598_9999216_11001_12", 1798010277), ("5513818_1798009598_1101216_11001_12", 1798020277)):
             self.assertIsNone(f(mid, end))
 
+    def test_breaks_between_rounds(self):
+        f = bd.breaks_from_id
+        for mid, end, dur, n in (("5517717_1798006425_1317351_11001_11", 1798007143, 554, 1), ("5513259_1798002699_1317239_11001_12", 1798003906, 986, 2),
+                                 ("5513429_1798004204_1235344_11001_12", 1798004832, 465, 1), ("5513485_1798086208_1439153_11001_12", 1798087225, 776, 2),
+                                 ("5513818_1798009598_1101216_11001_12", 1798010274, 578, 0), ("5517415_1798084580_1148978_11001_11", 1798085000, 300, 0),
+                                 ("5513818_1798009598_1267216_11001_12", 1798010274, 578, None), (None, 1, 578, None)):
+            self.assertEqual(f(mid, end, dur), n, mid)
+
     def test_no_number_twice_and_every_map_known(self):
         q, c = bd.NAMES["mapIds"]["Quick Play"], bd.NAMES["mapIds"]["Competitive"]
         self.assertFalse(set(q) & set(c))

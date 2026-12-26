@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from itertools import permutations
 
 import numpy as np
 
@@ -19,7 +20,7 @@ from .. import contract
 from . import board as bd
 from . import feed as fd
 from . import live
-from .heroart import HeroArt, detail, unit
+from .heroart import MIN_DRAWING, HeroArt, detail, unit
 from .parse import Word, norm
 
 FIGHT_GAP, DOWN_SEC, ULT_SEC, WIN_BY, TEAM_SIZE = 15.0, 12.0, 8.0, 2, 6
@@ -29,6 +30,8 @@ BODY_SEC = 4.0                    # after your death the HUD stays yours for abo
 LOOK_SEC = 20.0                   # an unlabelled picture on the HUD this long is you; shorter, it was somebody you watched
 SHORT_SEC = 15.0                  # a hero played shorter than this was only looked at
 CHARGE_STEP = 3.0                 # keep at most one ult charge reading per this many seconds
+TAB_NEAR = 16.0                   # two looks at Tab this close say when somebody died well enough (half of it either way)
+TAB_OWN = 120.0                   # your own death: the HUD being gone in between says when, so the looks can be further apart
 ROUND_RE = re.compile(r"ROUND(\d)COMPLETE")
 MAX_KILLS, MAX_CHARGE = 1000, 1500
 
@@ -36,8 +39,10 @@ MAX_KILLS, MAX_CHARGE = 1000, 1500
 class MatchTracker:
     """Same life as live.LiveTracker (feed, take_proficiency, reset), for the current HUD."""
 
-    def __init__(self, my_name: str = "", cfg: dict | None = None, art: HeroArt | None = None):
+    def __init__(self, my_name: str = "", cfg: dict | None = None, art: HeroArt | None = None, abilities=None):
         self.my_name, self.cfg, self.art = my_name, cfg, art
+        self.icons = abilities                         # abilityart.AbilityArt when the abilities behind your kills are wanted
+        self._icons = {"icons": True} if abilities is not None else {}
         self.c = {**live.DEFAULTS, **(cfg or {})}
         self.proficiency: list[dict] = []
         self._clear()
@@ -52,12 +57,16 @@ class MatchTracker:
         self.rounds: dict[int, list[float]] = {}       # n -> [first, last time "ROUND n COMPLETE" was up]
         self.heroes: list[tuple[float, str]] = []      # your hero as the game wrote it
         self.hud: list[tuple[float, int, str | None]] = []     # (t, 1 playing / -1 dead / 0 can't tell, your hero)
+        self.down: list[float] = []                    # the respawn countdown was up
+        self._far: list[tuple[np.ndarray, str | None]] = []   # looks match_far has seen, and what it said
         self.looks: list[np.ndarray] = []              # pictures of you no labelled one matched: "?0", "?1" ... until something names them
         self.names: dict[str, Counter] = {}
+        self.tabs: list[tuple[float, list[dict], int | None]] = []      # every look at Tab: K / D / A of its twelve rows, and which is yours
         self._wrote: tuple[float, str, str | None, bool] | None = None     # a name the game wrote: when, hero, your look before, on Tab
         self._hi = 0
         self._up = False
         self.learned: list[tuple[str, str, np.ndarray]] = []
+        self.clock = None                              # after finish: a moment -> seconds on the match clock
 
     def reset(self) -> None:
         self._clear()
@@ -167,11 +176,23 @@ class MatchTracker:
         n = {h: round(sec[h]) for h in heroes if sec[h] >= 1}
         return n if sum(n.values()) >= 60 and blank <= sum(n.values()) and len(n) == len(heroes) else {}
 
+    def _alone(self) -> list[tuple[float, int, str | None]]:
+        """The HUD readings without a countdown seen just once: you're down for eight seconds or more, golden scenery isn't."""
+        out = []
+        for n, (t, k, h) in enumerate(self.hud):
+            if t in self._down and not any(0 < abs(q - t) <= 9 for q in self.down):
+                near = [x for x in (self.hud[n - 1] if n else None, self.hud[n + 1] if n + 1 < len(self.hud) else None) if x]
+                if all(x[1] == 1 for x in near):
+                    k, h = 0, None
+            out.append((t, k, h))
+        return out
+
     def _spells(self, inside) -> list[tuple[float, float, float]]:
         """Your deaths as the HUD shows them: (last seen alive, first seen gone, seen alive again). Only stretches in which
         the game showed you another player's HUD: a menu or Tab alone is no death."""
         out, up, off, dead = [], None, None, False
-        for t, k, _h in self.hud:
+        self._down = set(self.down)
+        for t, k, _h in self._alone():
             if k == 1:
                 if dead and up is not None and inside(up) and off - up <= 12:
                     out.append((up, off, t))
@@ -215,10 +236,104 @@ class MatchTracker:
                 out[n] = (k, a, own if own is not None else -1, "death")
             else:
                 t = s[1] - BODY_SEC
+                if any(s[1] - 0.1 <= q <= s[1] + 3 for q in self.down):       # the countdown comes up as you die
+                    t = max((s[0] + s[1]) / 2, s[1] - 1.5)
                 extra.append((fd.Kill(t, t, fd.Row(0, "enemy", "ally", None, None), None, self.hero_at(t)), -1, own if own is not None else -1, "death"))
         if most is not None:                     # the scoreboard counts them: never more than that
             extra = extra[:max(0, most - sum(1 for x in out if x[3] == "death"))]
         return out + extra
+
+    # ---- the Tab scoreboard: who has a death more than at the last look
+    def note_tab(self, t: float, b: bd.Board) -> None:
+        if len(self.tabs) < 400:
+            self.tabs.append((t, [dict(r.stats) for r in b.rows], b.own))
+
+    def _tab_rows(self, kills: list, board: bd.Board, end: float) -> dict[int, int]:
+        """Tab row -> end scoreboard row. Tab has its own order, so the last good look is laid over the final numbers: they can
+        only have grown, and the deaths by as many as the kill feed showed since. A player it could be either way is left out."""
+        look = next((x for x in reversed(self.tabs) if x[0] <= end + 3 and sum({"kills", "deaths", "assists"} <= set(r) for r in x[1]) >= 10), None)
+        out: dict[int, int] = {}
+        if look is None:
+            return out
+        t, rows, own = look
+        since = Counter(b for k, _a, b, _w in kills if k.t > t)
+        far = 1e6
+
+        def cost(i: int, j: int) -> float:
+            a, z = rows[i], board.rows[j].stats
+            if (i == own) != (j == board.own) and own is not None:
+                return far
+            c = 0.0
+            for f, w in (("deaths", 1.0), ("kills", 0.05), ("assists", 0.05)):
+                if f not in a or f not in z:
+                    c += 0.5
+                elif z[f] < a[f]:
+                    return far
+                else:
+                    c += w * (z[f] - a[f] - (since[j] if f == "deaths" else 0)) ** 2
+            return c
+        for off in (0, 6):
+            m = [[cost(off + i, off + j) for j in range(6)] for i in range(6)]
+            all_ = sorted((sum(m[i][p[i]] for i in range(6)), p) for p in permutations(range(6)))
+            best, p = all_[0]
+            if best >= far:
+                continue
+            for i in range(6):
+                other = next((c for c, q in all_ if q[i] != p[i]), far)
+                if other - best >= 1.0:
+                    out[off + i] = off + p[i]
+        return out
+
+    def _tab_deaths(self, kills: list, board: bd.Board | None, own: int | None, t0: float, end: float) -> list:
+        """The deaths the kill feed didn't show: a player has more of them at one look than at the one before, and the feed has
+        fewer in between. A row whose victim nobody could name is theirs, else the death goes halfway between two near looks."""
+        if board is None or not self.tabs:
+            return kills
+        out = list(kills)
+        for i, j in self._tab_rows(kills, board, end).items():
+            last = board.rows[j].stats.get("deaths")
+            looks = [(t0, 0), *((t, r[i]["deaths"]) for t, r, _o in self.tabs if "deaths" in r[i] and t0 < t < end), *([(end, last)] if last is not None else [])]
+            if last is not None:
+                looks = [x for x in looks if x[1] <= last]
+            # a misread digit doesn't fit its neighbours: neither of two that contradict each other counts
+            bad = {n for a in range(len(looks) - 1) if looks[a][1] > looks[a + 1][1] for n in (a, a + 1)}
+            looks = [x for n, x in enumerate(looks) if n not in bad]
+            team = "ally" if j < 6 else "enemy"
+            left = (last if last is not None else looks[-1][1] if looks else 0) - sum(1 for _k, _a, b, _w in out if b == j)
+            for (ta, da), (tb, db) in zip(looks, looks[1:]):
+                miss = min(left, db - da - sum(1 for k, _a, b, _w in out if b == j and ta - 1.5 < k.t <= tb + 1.5))
+                if miss < 1:
+                    continue
+                who = "death" if j == own else None
+                c = [n for n, (k, _a, b, w) in enumerate(out) if b < 0 and w is None and k.row.of_team == team and ta - 1.5 < k.t <= tb
+                     and k.of_hero in (None, board.rows[j].hero_id, self.hero_at(k.t) if j == own else None)]
+                if len(c) == miss:
+                    for n in c:
+                        k, a, _b, _w = out[n]
+                        out[n] = (k, a, j, who)
+                    left -= miss
+                    continue
+                t = self._gone(ta, tb) if j == own and tb - ta <= TAB_OWN else None
+                if t is None and tb - ta <= TAB_NEAR:
+                    t = (ta + tb) / 2
+                if miss == 1 and t is not None:
+                    k = fd.Kill(t, t, fd.Row(0, _OTHER[team], team, None, None), None, self.hero_at(t) if j == own else None)
+                    k.tab = True
+                    out.append((k, -1, j, who))
+                    left -= 1
+        return out
+
+    def _gone(self, ta: float, tb: float) -> float | None:
+        """When your own HUD went away for long enough to be dead, if that happened just once between two moments."""
+        got, up = [], None
+        for t, k, _h in self.hud:
+            if k == 1:
+                if up is not None and t - up >= 8 and ta <= up <= tb:
+                    got.append(up)
+                up = t
+        if up is not None and ta <= up <= tb and self.hud[-1][0] - up >= 8:
+            got.append(up)
+        return got[0] if len(got) == 1 else None
 
     def feed(self, t: float, frame, words: list | None = None) -> None:
         if self.start is None:
@@ -227,7 +342,7 @@ class MatchTracker:
             self.gaps.append((self.last, t))
         self.last = t
         ws = [w if isinstance(w, Word) else Word.of(w) for w in (words or [])]
-        self.kf.feed(t, fd.rows(bd.pixels(frame), ws, self.art))
+        whose = self._rows(t, bd.pixels(frame), ws)
         m = ROUND_RE.search(norm("".join(w.text for w in ws)))
         if m:
             self.round_over(t, int(m.group(1)))
@@ -236,7 +351,12 @@ class MatchTracker:
             kind, hid, _c = bd.read_hud(px, self.art)
             if kind == 0 and bd.read_ult(frame) is not None:      # the HUD is up, with a picture nobody has labelled
                 kind, hid = 1, self._new_look(px)
+            if bd.respawning(px):                                 # whoever's HUD that is, you're dead
+                kind, hid = -1, None
+                self.down.append(t)
             self.note_hud(t, kind, hid)
+        if whose:                                                 # the ult box is another player's
+            return
         level, ready_at, _used = live.ult_level(frame, self.c)
         if level >= ready_at:
             self._hi += 1
@@ -253,7 +373,18 @@ class MatchTracker:
 
     def feed_only(self, t: float, px, words: list) -> None:
         """The kill feed alone, between two full polls (px: a frame-sized picture with only that corner filled in)."""
-        self.kf.feed(t, fd.rows(px, [w if isinstance(w, Word) else Word.of(w) for w in words], self.art))
+        self._rows(t, px, [w if isinstance(w, Word) else Word.of(w) for w in words])
+
+    def _rows(self, t: float, px, ws: list) -> str | None:
+        """The kill feed's rows into the tracker, as far as they are yours to count; back comes whose view this is (board.view)."""
+        whose = bd.view(px)
+        if whose != "replay":                    # the replay shows rows again, with the teams swapped
+            rs = fd.rows(px, ws, self.art, **self._icons)
+            if whose:                            # the white rows are those of the player you watch
+                for r in rs:
+                    r.mine = None
+            self.kf.feed(t, rs)
+        return whose
 
     def round_over(self, t: float, n: int) -> None:
         self.rounds.setdefault(n, [t, t])[1] = t
@@ -338,26 +469,60 @@ class MatchTracker:
             out.append((k, a, b, who))
         return out
 
+    def _breaks(self, end: float, duration: float, kills: list[float], many: int | None) -> list[tuple[float, float]]:
+        """The breaks between rounds as (from, to). The match length leaves them out, so without them everything before the last
+        break sits too early and the first minutes fall off. Your charge stands still in a break (in play it always rises):
+        that is the sure sign. many = how many there were when the match ID says so; with fewer standstills than that (ult
+        ready, no number to read) the longest stretches without a kill make up the rest. None = only what was seen."""
+        if many == 0:
+            return []
+        n_max = many or 5
+        since = end - duration - n_max * bd.ROUND_BREAK
+        ch = [x for x in self._clean_charge() if since <= x[0] <= end]
+        runs, i = [], 0
+        while i < len(ch):
+            j = i
+            while j + 1 < len(ch) and ch[j + 1][1] == ch[i][1] and ch[j + 1][0] - ch[j][0] <= 25:
+                j += 1
+            a, b = ch[i][0], ch[j][0]
+            if b - a >= 38 and not any(a + 8 < k < b - 3 for k in kills):
+                runs.append((b - a, b))
+            i = j + 1
+        out = [(b - bd.ROUND_BREAK, b) for _n, b in sorted(runs, reverse=True)[:n_max]]
+        if many and len(out) < many:
+            ks = sorted(k for k in kills if since <= k <= end)
+            for gap, a, b in sorted(((b - a, a, b) for a, b in zip(ks, ks[1:]) if b - a >= bd.ROUND_BREAK), reverse=True):
+                x = ((a + b - bd.ROUND_BREAK) / 2, (a + b + bd.ROUND_BREAK) / 2)
+                if len(out) < many and all(x[1] <= p or x[0] >= q for p, q in out):
+                    out.append(x)
+        return sorted(out)
+
     def finish(self, end: float | None = None, duration: float | None = None, board: bd.Board | None = None,
-               my_hero: str | None = None, result: str | None = None, map_type: str | None = None) -> dict:
+               my_hero: str | None = None, result: str | None = None, map_type: str | None = None, breaks: int | None = None) -> dict:
         """{"events": [...], "timeline": {...} or None, "heroes": [your hero IDs, longest played first],
         "seconds": {hero ID: seconds played}}.
-        my_hero = the one on the end scoreboard."""
+        my_hero = the one on the end scoreboard; breaks = how many there were between rounds, when known (_breaks)."""
         known = end is not None and bool(duration)
-        t0 = (end - duration) if known else (self.start or 0.0)
+        gone = self._breaks(end, duration, [k.t for k in self.kf.kills if not k.row.weak or k.seen > 1], breaks) if known else []
+        t0 = (end - duration - len(gone) * bd.ROUND_BREAK) if known else (self.start or 0.0)
         stop = duration if known else (self.last or t0) - t0
-        rel = lambda t: round(max(0.0, t - t0), 1)   # noqa: E731
-        inside = lambda t: not known or -3 <= t - t0 <= duration + 5   # noqa: E731
+        self.clock = lambda t: t - t0 - sum(min(max(t - a, 0.0), b - a) for a, b in gone)   # noqa: E731
+        rel = lambda t: round(max(0.0, self.clock(t)), 1)   # noqa: E731
+        inside = lambda t: not known or t0 - 3 <= t <= end + 5   # noqa: E731
 
         fresh = self._settle_looks(my_hero, inside)
+        self._far_looks()
         me = {h for _t, h in self.heroes if inside(_t)} | ({my_hero} if my_hero else set())
-        kills = [x for x in self.kf.settle(board) if inside(x[0].t)]
+        kills = fd.one_side([x for x in self.kf.settle(board) if inside(x[0].t)], board)
         for k, _a, _b in kills:
             if k.row.mine == "kill" and k.by_hero:
                 me.add(k.by_hero)
         own = board.own if board else None
         most = board.rows[own].stats.get("deaths") if own is not None else None
-        kills = sorted(self._deaths(self._mine(kills, board, me), own, most, inside), key=lambda x: x[0].t)[:MAX_KILLS]
+        kills = self._deaths(self._mine(kills, board, me), own, most, inside)
+        if known:
+            kills = self._tab_deaths(kills, board, own, t0, end)
+        kills = sorted(kills, key=lambda x: x[0].t)[:MAX_KILLS]
         heroes = self._my_heroes(my_hero, kills, inside)
         n_heroes: dict[int, Counter] = {}
         for k, a, b, who in kills:              # a row's own art fills in a hero the small picture didn't settle
@@ -375,7 +540,7 @@ class MatchTracker:
         foes = [k.t for k, *_x in kills if k.row.of_team == "enemy"]
         alive = lambda ts, t: max(0, TEAM_SIZE - sum(1 for d in ts if d < t < d + DOWN_SEC))   # noqa: E731
         my_deaths = [k.t for k, _a, _b, w in kills if w == "death"]
-        round_start = [t0] + [v[1] for _n, v in sorted(self.rounds.items()) if inside(v[1])]
+        round_start = [t0] + ([b for _a, b in gone] or [v[1] for _n, v in sorted(self.rounds.items()) if inside(v[1])])
 
         ev: list[dict] = []
         for k, _a, _b, who in kills:
@@ -385,7 +550,7 @@ class MatchTracker:
                 ev.append(e)
             elif who == "death":
                 e = contract.death_event(rel(k.t), k.by_hero, us=alive(allies, k.t), them=alive(foes, k.t), life=self._life(k.t, my_deaths, round_start, known))
-                e["hint"] = {"src": "live_cv", "heroConf": round(k.by_conf, 2)}
+                e["hint"] = {"src": "tab" if k.tab else "live_cv", "heroConf": round(k.by_conf, 2)}
                 ev.append(e)
         for t, state in self.ults(my_deaths):
             if inside(t):
@@ -398,8 +563,19 @@ class MatchTracker:
             ev.append(contract.fight_event(rel(g[0][0].t), rel(g[-1][0].t), _word(us, them), us=us, them=them,
                                            opened=1 if g[0][3] == "kill" else -1 if down == "death" else 0))
         ev.sort(key=lambda e: (e["at"], e["type"] != "fight"))
-        return {"events": ev[:400], "heroes": heroes, "seconds": self._seconds(heroes, inside),
-                "timeline": self._timeline(kills, groups, board, n_heroes, heroes, rel, t0, stop, known, result, map_type, my_deaths)}
+        return {"events": ev[:400], "heroes": heroes, "seconds": self._seconds(heroes, inside), "abilities": self._abilities(kills),
+                "timeline": self._timeline(kills, groups, board, n_heroes, heroes, rel, t0, stop, known, result, map_type, my_deaths, gone)}
+
+    def _abilities(self, kills: list) -> dict | None:
+        """Which ability of yours made each final hit, and which of theirs got you. One the reader can't tell counts under name
+        None, so the parts add up to the kills whose killer's hero is known."""
+        if self.icons is None:
+            return None
+        out: dict = {}
+        for who, key, team in (("kill", "finalHitsByAbility", "ally"), ("death", "deathsByAbility", "enemy")):
+            n = Counter((k.by_hero, self.icons.match(k.bands, team, k.by_hero)[0]) for k, _a, _b, w in kills if w == who and k.by_hero)
+            out[key] = [{"heroId": h, "name": a, "count": c} for (h, a), c in sorted(n.items(), key=lambda x: (-x[1], x[0][0], x[0][1] or "~"))]
+        return {k: v for k, v in out.items() if v} or None
 
     def _life(self, t: float, deaths: list[float], round_start: list[float], known: bool) -> int | None:
         """Seconds alive before this death, or None when part of that time wasn't watched."""
@@ -426,7 +602,7 @@ class MatchTracker:
             out[-1].append(x)
         return [g for g in out if len(g) > 1]
 
-    def _timeline(self, kills, groups, board, n_heroes, heroes, rel, t0, stop, known, result, map_type, my_deaths) -> dict | None:
+    def _timeline(self, kills, groups, board, n_heroes, heroes, rel, t0, stop, known, result, map_type, my_deaths, gone=()) -> dict | None:
         """Everything the match page needs beyond your own line (docs: README "timeline")."""
         if board is None or board.own is None or not known:
             return None                          # without the length nothing can be placed in the match
@@ -453,6 +629,8 @@ class MatchTracker:
                 if f in r.stats:
                     row[key] = r.stats[f]
             row.update(fk=fk[i], fd=fd_[i], kw=kw[i])
+            if bd.award(r, result):
+                row["aw"] = bd.award(r, result)
             lob.append(row)
         order = sorted(range(len(lob)), key=lambda i: (-lob[i]["s"], -(lob[i].get("dmg", 0) + lob[i].get("heal", 0))))
         at = {old: new for new, old in enumerate(order)}
@@ -469,20 +647,21 @@ class MatchTracker:
                 tm[key] = round(100 * me[f] / sum(side(0, f)))
         charge, last = [], None
         other = self._not_yours(my_deaths)
+        t1 = t0 + stop + sum(b - a for a, b in gone)     # the end of the match on the wall clock
         lit = [(t - 0.5 if k == "gone" else t, 100) for i, (t, k) in enumerate(self.ready) if i not in other]
         for t, p in sorted(self._clean_charge(my_deaths) + lit):
-            if t < t0 - 3 or t > t0 + stop + 3:
+            if t < t0 - 3 or t > t1 + 3:
                 continue
             if last and t - last[0] < CHARGE_STEP and abs(p - last[1]) < 25:
                 continue
             charge.append([rel(t), p])
             last = (t, p)
-        seen_from, seen_to = max(0.0, self.start - t0), min(stop, (self.last or t0) - t0)
-        gap = sum(max(0.0, min(b, t0 + stop) - max(a, t0)) for a, b in self.gaps)
+        seen_from, seen_to = max(0.0, self.clock(self.start)), min(stop, self.clock(self.last or t0))
+        gap = sum(max(0.0, self.clock(min(b, t1)) - self.clock(max(a, t0))) for a, b in self.gaps if b > t0 and a < t1)
         rounds = [{"at": 0.0}]
-        for n, v in sorted(self.rounds.items()):
-            if 0 < v[1] - t0 < stop - 5:         # after the last round there is no next one
-                rounds.append({"at": rel(v[1])})
+        for t in [a for a, _b in gone] or [v[1] for _n, v in sorted(self.rounds.items())]:
+            if 0 < self.clock(t) < stop - 5:     # after the last round there is no next one
+                rounds.append({"at": rel(t)})
         if map_type == "Domination" and result in ("win", "loss") and len(rounds) > 1:    # one round = the others weren't seen
             rounds[-1]["w"] = 1 if result == "win" else 0      # the last round decides that mode
         row = lambda i: at[i] if i >= 0 else -1   # noqa: E731
@@ -516,14 +695,33 @@ class MatchTracker:
                     out.append(("feed", hid, new[0]))
         return out
 
+    def _far_looks(self, most: int = 24) -> None:
+        """Kill feed pictures nothing named, looked at once more for a row that was still sliding in (heroart.match_far). After the match, at most
+        `most` different ones."""
+        if self.art is None:
+            return
+        for k in self.kf.kills:
+            for crop, at in ((k.row.by_art, "by_hero"), (k.row.of_art, "of_hero")):
+                if crop is None or getattr(k, at) or np.std(crop) < MIN_DRAWING:
+                    continue
+                hid = next((h for x, h in self._far if fd.same_art(crop, x) >= 0.8), "")
+                if hid == "" and len(self._far) < most:
+                    hid = self.art.match_far(crop, fd.WIN_X, fd.WIN_Y)[0]
+                    self._far.append((crop, hid))
+                if hid:
+                    setattr(k, at, hid)
+
     def unknown_art(self) -> list[np.ndarray]:
         """Portraits no labelled picture matched, one per look (state\\unknown_art\\ keeps them so you can label them)."""
         out: list[np.ndarray] = []
         for k in self.kf.kills:
             for crop, hid in ((k.row.by_art, k.by_hero), (k.row.of_art, k.of_hero)):
-                if crop is not None and not hid and k.seen >= 2 and not any(fd.same_art(crop, x) >= 0.5 for x in out):
+                if crop is not None and not hid and k.seen >= 2 and np.std(crop) >= MIN_DRAWING and not any(fd.same_art(crop, x) >= 0.5 for x in out):
                     out.append(crop)
         return out[:24]
+
+
+_OTHER = {"ally": "enemy", "enemy": "ally"}
 
 
 def _word(us: int, them: int) -> str:

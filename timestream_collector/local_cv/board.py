@@ -13,6 +13,7 @@ import difflib
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -45,6 +46,7 @@ class Row:
     conf: dict = field(default_factory=dict)
     strip: np.ndarray | None = None   # the hero art, in memory only (ties kill-feed portraits to this row)
     twin: bool = False                # the same hero was shown twice on this team: its picture says nothing
+    star: bool = False                # the MVP / SVP mark stands beside it
 
 
 @dataclass
@@ -101,7 +103,7 @@ def own_row(px: np.ndarray, s: float) -> int | None:
     return a if light[a] >= light[b] + 90 else None
 
 
-def read_row(px: np.ndarray, s: float, i: int, art: heroart.HeroArt | None = None, big: bool = False) -> Row:
+def read_row(px: np.ndarray, s: float, i: int, art: heroart.HeroArt | None = None, big: bool = False, mine: bool = False) -> Row:
     """Row i of the 6v6 table, or of the 18v18 one (big)."""
     ys, cols, strip = (ROW_Y18, COLS18, STRIP_CX18) if big else (ROW_Y, COLS, heroart.STRIP_CX)
     r = Row(team=0 if big or i < 6 else 1)
@@ -109,7 +111,7 @@ def read_row(px: np.ndarray, s: float, i: int, art: heroart.HeroArt | None = Non
         c = cut(px, s, cx, ys[i], w, digits.CELL_H)
         if c.size == 0:
             continue
-        v, q = digits.read_rgb(c, w, "bold" if f in BOLD else "regular", f == "accuracy", 3 if f in BOLD or f == "finalHits" else 6)
+        v, q = (digits.read_gold if mine else digits.read_rgb)(c, w, "bold" if f in BOLD else "regular", f == "accuracy", 3 if f in BOLD or f == "finalHits" else 6)
         if v is not None and not (f == "accuracy" and v > 100):
             r.stats[f] = v
         r.conf[f] = q if v is not None else 0.0
@@ -128,7 +130,7 @@ def read_own(frame, art: heroart.HeroArt | None = None) -> tuple[int | None, Row
         i = own_row(px, s)
         if i is None:
             continue
-        r = read_row(px, s, i, art)
+        r = read_row(px, s, i, art, mine=True)
         r.me = True
         if best[1] is None or len(r.stats) > len(best[1].stats):
             best = (i, r)
@@ -145,7 +147,7 @@ def read_own18(frame, art: heroart.HeroArt | None = None) -> tuple[int | None, R
                 for y in ROW_Y18]
         a, b = sorted(range(12), key=lambda i: -gold[i])[:2]
         if gold[a] >= 0.05 and gold[a] >= 2 * gold[b]:
-            r = read_row(px, s, a, art, big=True)
+            r = read_row(px, s, a, art, big=True, mine=True)
             if {"kills", "deaths"} <= set(r.stats):
                 r.me = True
                 return a, r
@@ -158,14 +160,53 @@ def read_board(frame, art: heroart.HeroArt | None = None) -> Board | None:
     for s in scales(frame):
         if sum(1 for i in (0, 6, 11) if len(read_row(px, s, i).stats) >= 2) < 2:
             continue                     # not this size: don't read all twelve
-        rows = [read_row(px, s, i, art) for i in range(12)]
+        own = own_row(px, s)
+        rows = [read_row(px, s, i, art, mine=i == own) for i in range(12)]
         if sum(1 for r in rows if sum(f in r.stats for f in BOLD) >= 2) < MIN_ROWS:
             continue
-        own = own_row(px, s)
         if own is not None:
             rows[own].me = True
+        for i in stars(px, s):
+            rows[i].star = True
         return Board(rows, own)
     return None
+
+
+STAR_CX, STAR_W, STAR_H = -865, 84, 36      # where MVP / SVP stands, left of its row
+
+
+def stars(px: np.ndarray, s: float) -> list[int]:
+    """The row with the MVP / SVP mark on each team. Its letters are white: 23-42 % of the box on four real scoreboards, at most
+    1 % beside any other row. None for a team where no row stands out."""
+    white = [float((cut(px, s, STAR_CX, y, STAR_W, STAR_H)[..., :3].min(-1) > 175).mean()) for y in ROW_Y]
+    out = []
+    for team in (range(6), range(6, 12)):
+        a, b = sorted(team, key=lambda i: -white[i])[:2]
+        if white[a] >= 0.12 and white[a] >= 4 * white[b]:
+            out.append(a)
+    return out
+
+
+def award(row: Row, result: str | None) -> str | None:
+    """The best player of the winners is the MVP, of the losers the SVP."""
+    if not row.star or result not in ("win", "loss"):
+        return None
+    return "MVP" if (row.team == 0) == (result == "win") else "SVP"
+
+
+def match_score(mid: str | None, end: float, duration: float | None, map_type: str | None, result: str | None, rounds: list | None,
+                seen_from: float | None = None) -> str | None:
+    """Yours first, "2-1". Domination is best of three, so the number of rounds says it: from the match ID in Quick Play, else from the
+    rounds that were seen (two only count when the start was watched too). Other modes: None, Quick Play shows no score there."""
+    if result not in ("win", "loss"):
+        return None
+    n = breaks_from_id(mid, end, duration)
+    if n is None:
+        k = len(rounds or [])
+        n = k - 1 if map_type == "Domination" and (k == 3 or k == 2 and seen_from is not None and seen_from <= 30) else 0
+    if n not in (1, 2):
+        return None
+    return f"2-{n - 1}" if result == "win" else f"{n - 1}-2"
 
 
 def merge(boards: list[Board]) -> Board | None:
@@ -186,7 +227,9 @@ def merge(boards: list[Board]) -> Board | None:
             top = sorted(votes.items(), key=lambda x: -x[1])
             if top and (len(top) == 1 or top[0][1] >= top[1][1] * 1.3):
                 r.stats[f] = top[0][0]
-                r.conf[f] = max(b.rows[i].conf.get(f, 0.0) for b in boards if b.rows[i].stats.get(f) == top[0][0])
+                same = [b.rows[i].conf.get(f, 0.0) for b in boards if b.rows[i].stats.get(f) == top[0][0]]
+                r.conf[f] = round(max(same) * len(same) / sum(f in b.rows[i].stats for b in boards), 2)     # frames that say otherwise make it less sure
+        r.star = 2 * sum(b.rows[i].star for b in boards) > len(boards)
         heroes = [(b.rows[i].hero_conf, b.rows[i].hero_id) for b in boards if b.rows[i].hero_id]
         if heroes:
             ids = [h for _c, h in heroes]
@@ -312,6 +355,20 @@ def length_from_id(mid: str | None, end: float, rounds: int = 0) -> int | None:
     return n if 60 <= n <= 2400 else None
 
 
+ROUND_BREAK = 59                 # seconds between two rounds, which the match length leaves out
+
+
+def breaks_from_id(mid: str | None, end: float, duration: float | None) -> int | None:
+    """How many breaks between rounds a match had, or None when the match ID can't say. Quick Play only: loading and hero pick
+    take 86-99 s there (about 104 on Domination maps), and what is left over is breaks of 59 s. Other modes there have none."""
+    where, mode = from_match_id(mid)
+    if mode != "Quick Play" or not duration:
+        return None
+    if where not in NAMES["domination"]:
+        return 0
+    return min(2, max(1, round((end - int(mid.split("_")[1]) - duration - 104) / ROUND_BREAK)))
+
+
 def read_match_id(frame, ocr, now: float | None = None) -> str | None:
     px, s = pixels(frame), scale(frame)
     a = px[int(frame.height - 24 * s):frame.height - 1, 0:int(560 * s)]
@@ -429,6 +486,38 @@ def read_tab(frame, ocr=None) -> Board | None:
     return Board(rows, own)
 
 
+BAN_BOX = (440, 90, 440, 110)        # units around the middle of the word BANS: left, up, right, down
+BAN_SIZES = (24, 28, 32, 36, 40, 46, 52, 60)     # how high the pictures might be, in units: not measured on a real screen yet
+
+
+def bans_area(frame, words: list) -> np.ndarray | None:
+    """The part of the end scoreboard around the word BAN / BANS (ranked only), or None. Read after the match, never in
+    the ban and pick phase."""
+    for w in words:
+        w = w if isinstance(w, Word) else Word.of(w)
+        if norm(w.text) in ("BAN", "BANS"):
+            s, px = scale(frame), pixels(frame)
+            l, u, r, d = (int(v * s) for v in BAN_BOX)
+            return px[max(0, int(w.cy) - u):int(w.cy) + d, max(0, int(w.cx) - l):int(w.cx) + r]
+    return None
+
+
+def read_bans(area: np.ndarray, s: float, art: heroart.HeroArt | None, seen: list | None = None) -> tuple[int, list[str]]:
+    """(picture height in units, hero IDs) of the banned heroes in a bans_area(); s = that frame's scale. The size is
+    the one that names the most of them; (0, []) when nothing is clear. seen gets the best looks at every size (hero IDs and numbers)."""
+    best: tuple[int, list] = (0, [])
+    if art and min(area.shape[:2]) >= 10:
+        for size in BAN_SIZES:
+            k = heroart.FEED_H / (size * s)
+            tops: list = []
+            got = heroart.find_all(art, digits.resize(area, max(1, int(round(area.shape[1] * k))), max(1, int(round(area.shape[0] * k)))), tops=tops)
+            if seen is not None:
+                seen.append({"size": size, "named": len(got), "best": tops})
+            if (len(got), sum(g[1] for g in got)) > (len(best[1]), sum(g[1] for g in best[1])):
+                best = (size, got)
+    return best[0], [g[0] for g in best[1]]
+
+
 def hero_from(text: str) -> str | None:
     n = norm(text)
     if len(n) < 4:
@@ -440,13 +529,15 @@ def hero_from(text: str) -> str | None:
     return best["id"] if difflib.SequenceMatcher(None, norm(best["name"]), n).ratio() >= 0.8 else None
 
 
-def lobby(b: Board, mine: list[str] | None = None) -> list[dict]:
+def lobby(b: Board, mine: list[str] | None = None, result: str | None = None) -> list[dict]:
     """mine: your heroes, most played first. Contract lobby rows: team, whose row is yours, hero ID and numbers. No names, no IDs of players."""
     out = []
     for r in b.rows:
         row = {"team": r.team, "isMe": r.me, "heroIds": list(mine) if r.me and mine else [r.hero_id] if r.hero_id else []}
         for f in ("kills", "deaths", "assists", "damageDealt", "healingGiven", "damageBlocked"):
             row[f] = r.stats.get(f)
+        if award(r, result):
+            row["award"] = award(r, result)
         out.append(row)
     return out
 
@@ -477,6 +568,61 @@ def read_hud(px: np.ndarray, art: heroart.HeroArt | None) -> tuple[int, str | No
         if hid and c >= MIN_HUD:
             return kind, hid if kind == 1 else None, c
     return 0, None, best
+
+
+RESPAWN_BOX = (20, 20, 150, 120)     # units from the top left corner: the big yellow seconds until you're back ("12s")
+RESPAWN_K, RESPAWN_AT = 0.6, (22, 38, 32, 41)    # brings them to the clock digits' size; where the first digit's middle is then
+MIN_RESPAWN = 0.57                   # measured on recordings: 0.62-0.74 with the countdown up, at most 0.49 without
+
+
+VIEW_BOX = (150, 60, 350, 130)       # next to it: "PAST LIVES" or "SPECTATING"
+MIN_VIEW = 0.5                       # measured on 32 recordings: 0.64 and up with the word there, at most 0.35 without
+_views: dict | None = None
+
+
+def view(px: np.ndarray) -> str | None:
+    """Whose game is on screen while you're dead: "replay" (PAST LIVES: your last seconds as the one who killed you saw them,
+    so the two teams' colours are swapped), "watching" (SPECTATING: a teammate's, whose own kills are the white rows), else None."""
+    global _views
+    s = min(px.shape[1] / 1920, px.shape[0] / 1080)
+    x0, y0, x1, y1 = (int(v * s) for v in VIEW_BOX)
+    q = digits.resize(px[y0:y1, x0:x1, :3], VIEW_BOX[2] - VIEW_BOX[0], VIEW_BOX[3] - VIEW_BOX[1])
+    b, g, r = q[..., 0], q[..., 1], q[..., 2]
+    m = ((np.minimum(r, g) - b > 60) & (np.abs(r - g) < 80) & (r > 150)).astype(np.float64)
+    if m.mean() < 0.05:
+        return None
+    if _views is None:
+        with np.load(Path(__file__).parents[1] / "data" / "views.npz") as z:
+            _views = {k: z[k].astype(np.float64) for k in z.files}
+    p, size = np.pad(m, ((4, 4), (40, 40))), (96, 320)
+    F, one, two = np.fft.rfft2(p, size), *(np.pad(x, ((1, 0), (1, 0))).cumsum(0).cumsum(1) for x in (p, p * p))
+    got = []
+    for name, t in _views.items():
+        t = t - t.mean()
+        h, w = t.shape
+        box = lambda c: c[h:, w:] - c[:-h, w:] - c[h:, :-w] + c[:-h, :-w]   # noqa: B023, E731
+        num = np.fft.irfft2(F * np.conj(np.fft.rfft2(t, size)), size)[:p.shape[0] - h + 1, :p.shape[1] - w + 1]
+        sd = np.sqrt(np.clip(box(two) - box(one) ** 2 / (h * w), 0, None))
+        got.append((float((num / ((sd + 4) * np.linalg.norm(t))).max()), name))
+    top, name = max(got)
+    return name if top >= MIN_VIEW else None
+
+
+def respawning(px: np.ndarray) -> bool:
+    """The countdown the game shows top left from the moment you die until you're back, over your own last view, the replay
+    of it and the players you watch alike. Its colour first; then a digit's shape in its one place (the big VICTORY is gold too)."""
+    s = min(px.shape[1] / 1920, px.shape[0] / 1080)
+    x0, y0, x1, y1 = (int(v * s) for v in RESPAWN_BOX)
+    q = px[y0:y1, x0:x1, :3].astype(int)
+    b, g, r = q[..., 0], q[..., 1], q[..., 2]
+    m = np.clip((np.minimum(r, g) - b - 25) / 60.0, 0, 1) * (np.abs(r - g) < 80)
+    if (m > 0.5).mean() < 0.04:
+        return False
+    c = digits.resize(np.dstack([m] * 3), max(1, int(m.shape[1] * RESPAWN_K / s)), max(1, int(m.shape[0] * RESPAWN_K / s)))[..., 0]
+    p, (xa, xb, ya, yb) = np.pad(c, digits.CH), RESPAWN_AT
+    w = np.stack([p[y + digits.CH - digits.CH // 2:y + digits.CH + digits.CH // 2, x + digits.CH - digits.CW // 2:x + digits.CH + digits.CW // 2]
+                  for y in range(ya, yb + 1, 2) for x in range(xa, xb + 1)])
+    return float((digits._unit(w).reshape(len(w), -1) @ digits._unit(digits.shapes()["clock"]).reshape(10, -1).T).max()) >= MIN_RESPAWN
 
 
 def hud_look(px: np.ndarray) -> np.ndarray:

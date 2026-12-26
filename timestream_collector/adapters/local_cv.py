@@ -1,7 +1,7 @@
 """local_cv: reads the end-of-match scoreboard off your screen with Windows' own OCR.
 
 Allowed input only (Timestream's contract): the pixels of the game window as drawn on your screen.
-Never game files, memory, logs or process internals, never Overwolf, never scraping or unofficial APIs.
+Never game files (your own saved replay files: replay_parser.py, opt-in), memory, logs or process internals, never Overwolf, never scraping or unofficial APIs.
 Only YOUR row leaves this adapter; other players' names and numbers are used to find the columns and dropped.
 
 - A complete, agreed reading (two frames in a row) becomes an inbox file (kind screen-capture, method ocr,
@@ -17,28 +17,37 @@ Only YOUR row leaves this adapter; other players' names and numbers are used to 
 """
 from __future__ import annotations
 
+import copy
 import json
+import os
+import re
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from .. import __version__, contract
+from .. import __version__, baseline, contract
 from ..config import DEFAULTS, ROOT
 from ..local_cv import live
+from ..local_cv import rank
 from ..local_cv.machine import BANNER, COOLDOWN, IDLE, LOCKED, STABLE, Emission, Machine, score
 from ..local_cv.parse import Reading, Word, hero_by_id, is_18v18, norm, parse
 
 # words that send a poll from the cheap top-band OCR to a full-frame OCR (end banner, scoreboard header, proficiency)
 TRIGGERS = tuple(norm(x) for x in ("MEDALS", "FINAL", "HITS", "VICTORY", "DEFEAT", "DRAW", "PROFICIENCY"))
 HOLD_SEC = 20.0           # how long a scoreboard may stay up unread (length, other rows) before it is sent as it is
+BAN_WAIT = 20.0           # seconds the match waits for them at most
+BAN_READS = 2             # pictures of the bans to compare
 BOARD_READS = 3           # full 12-row readings to vote over (a second or two each)
 FADE_SEC = 1.5            # the scoreboard fades in: give the layout this long before settling for the words alone
 SAID_SEC = 45.0           # VICTORY / DEFEAT seen this long before the scoreboard is its result
 FEED_SEC = 0.6            # while kills are coming in, the kill feed corner is read this often between two full polls
 FIGHT_SEC = 10.0          # a kill seen this recently = a fight is on
+SAY_SEC = 10.0            # while you play, state/live.json is written again this often
+PLAY_SEC = 30.0           # you were seen playing (or watching, dead) this recently = the match is on
 LEFT_SEC = 12.0           # the line-up gone this long without a scoreboard: you left, use what was seen
 TAB_OLD_SEC = 180.0       # ... if you looked at Tab this shortly before the end
 AFTER_SENT_SEC = 240.0    # a line-up this soon after a scoreboard belongs to the match just sent
@@ -55,7 +64,21 @@ class EndScreen:
         self.boards: list = []
         self.own: list = []
         self.big = False               # the 18v18 table
+        self.bans: list = []           # (the screen around the word BANS, its scale), in memory only, read once the match is over
+        self.bans_read: list = []      # the readings of them, started while the scoreboard is still up
+        self.bans_seen: list = []      # what those readings saw: hero IDs, sizes and scores
         self.votes: dict[str, Counter] = {}
+
+    def look(self, art) -> None:
+        """Reads the pictures of the bans beside everything else, one after the other: each takes seconds, and the rank screen comes right after."""
+        from ..local_cv.board import read_bans
+        new = self.bans[len(self.bans_read):]
+        if new:
+            pool = ThreadPoolExecutor(1)
+            for a, k in new:
+                seen: list = []
+                self.bans_read.append((pool.submit(read_bans, a, k, art, seen), seen))
+            pool.shutdown(wait=False)
 
     def vote(self, key: str, value) -> None:
         if value:
@@ -146,6 +169,9 @@ class LocalCV:
         self.state_dir = Path(state_dir) if state_dir else ROOT / "state"
         self._frames, self._ocr, self.clock, self.image = frames, ocr, clock, image
         self._docs: dict[str, dict] = {}
+        self.facts: dict[str, dict] = {}         # for enrich.py: what else was seen of a match that isn't sent yet
+        from ..enrich import Enricher                     # here, not on top: enrich imports the adapters package
+        self.want_abilities = Enricher(cfg).abilities
         self.last: Reading | None = None
         self.live_cfg = {**live.DEFAULTS, **(self.c.get("live") or {})}
         self.tracker: live.LiveTracker | None = None
@@ -168,6 +194,9 @@ class LocalCV:
         self._end: EndScreen | None = None
         self._ids: Counter = Counter()          # match IDs seen since the last match was sent
         self._next_id = self._next_tab = 0.0
+        self._codes: Counter = Counter()        # (replay code, your line) read off a scoreboard opened from the match history
+        self._rank = rank.RankWatch(self.state_dir)      # after a ranked match: your rank and points
+        self._told: tuple[float, bool] | None = None   # when state/live.json was last written, and what it said
         self.timing: dict[str, float] = {}   # last poll's cost per step, in ms (--watch --timing prints it)
 
     def next_delay(self) -> float | None:
@@ -175,10 +204,33 @@ class LocalCV:
         is up, the confirming frame is taken right away instead of a whole interval later."""
         if self.machine.state in (BANNER, STABLE, LOCKED):
             return float(self.c["fast_interval_sec"])
-        return FEED_SEC if self._fight(self.clock()) else None
+        now = self.clock()
+        return FEED_SEC if self._fight(now) or self._playing(now) else None
 
-    # ---- the kill feed between two polls: in a fight rows come and go faster than a poll, so while kills are coming in,
-    # only that corner of the screen is read in between (a small grab and a small OCR, nothing else)
+    # ---- the kill feed between two polls: rows come and go faster than a poll, so while the match is on, only that corner
+    # of the screen is looked at in between. With kills coming in it is read; else only its colours are checked, and it is
+    # read when something with a row's colours is there.
+    def _playing(self, now: float) -> bool:
+        hud = getattr(self.tracker, "hud", None)
+        return bool(self._rect and hud and self.machine.state not in (BANNER, STABLE, LOCKED, COOLDOWN)
+                    and any(k for t, k, _h in hud[-20:] if now - t < PLAY_SEC))
+
+    def _tell_state(self, now: float) -> None:
+        """state/live.json: {"v": 1, "t": seconds since 1970, "playing": true/false}, for Timestream's "In a match". Written when it
+        changes and every SAY_SEC while you play, so an old file means nothing. A failed write never costs a match."""
+        on = self._playing(now)
+        if self._told and self._told[1] == on and not (on and not 0 <= now - self._told[0] < SAY_SEC):
+            return
+        self._told = (now, on)
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            p = self.state_dir / "live.json"
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"v": 1, "t": round(time.time()), "playing": on}), encoding="utf-8")
+            os.replace(tmp, p)
+        except OSError as e:
+            print(f"[local_cv] live.json: {e}", file=sys.stderr)
+
     def _fight(self, now: float) -> bool:
         kf = getattr(self.tracker, "kf", None)
         return bool(self._rect and kf is not None and kf.kills and now - kf.kills[-1].last < FIGHT_SEC
@@ -187,17 +239,26 @@ class LocalCV:
     def _feed_only(self, now: float) -> None:
         import numpy as np
         from ..local_cv import capture
+        from ..local_cv.board import VIEW_BOX
         left, top, w, h = self._rect
+        x0 = left                            # where the HUD's left side is
         if capture.is_wide(w, h):
             vw = int(round(h * 16 / 9))
-            left, w = left + (w - vw if self._edge else (w - vw) // 2), vw
+            left, x0, w = left + (w - vw if self._edge else (w - vw) // 2), left if self._edge else left + (w - vw) // 2, vw
         s = min(w / 1920, h / 1080)
         bw, bh = min(w, int(560 * s)), min(h, int(230 * s))
         c = capture.grab((left + w - bw, top, bw, bh))
         k = 2 if h < self.live_cfg["feed_upscale_below"] else 1
-        ws = self.ocr.read_box(c, (0, 0, bw, bh), k)
         px = np.zeros((h, w, 3), np.uint8)
         px[:bh, w - bw:] = np.frombuffer(c.bgra, np.uint8).reshape(c.height, c.width, 4)[..., :3]
+        if not self._fight(now):
+            from ..local_cv.feed import busy
+            if not busy(px):
+                return
+        a, b, x1, y1 = (int(v * s) for v in VIEW_BOX)
+        lab = capture.grab((x0 + a, top + b, x1 - a, y1 - b))
+        px[b:y1, a:x1] = np.frombuffer(lab.bgra, np.uint8).reshape(lab.height, lab.width, 4)[..., :3]
+        ws = self.ocr.read_box(c, (0, 0, bw, bh), k)
         self.tracker.feed_only(now, px, [Word(q.text, q.x + w - bw, q.y, q.w, q.h) for q in ws])
 
     def _ensure_tracker(self, frame) -> None:
@@ -254,7 +315,18 @@ class LocalCV:
         if not {**live.DEFAULTS, **cfg}["ult_box"]:
             return live.LiveTracker(me, cfg, pm)
         from ..local_cv.track import MatchTracker
-        return MatchTracker(me, cfg, self.art)
+        return MatchTracker(me, cfg, self.art, self._ability_art())
+
+    def _ability_art(self):
+        """The ability icons, only when "enrich" is on in collector.json."""
+        if not self.want_abilities:
+            return None
+        from ..local_cv import abilityart, calibration
+        try:
+            return abilityart.AbilityArt.packed(calibration.DATA / "abilityart.npz", calibration.DATA / "abilityseen.npz")
+        except (OSError, ValueError, KeyError) as ex:
+            print(f"[local_cv] ability icons not loaded: {ex}", file=sys.stderr)
+            return None
 
     @property
     def art(self):
@@ -389,6 +461,12 @@ class LocalCV:
         flat = {norm(w.text if isinstance(w, Word) else w.get("t", "")) for w in words}
         e.vote("mode", "Competitive" if flat & {"BAN", "BANS"} else None)
         e.vote("result", r.result if r.confidence.get("result", 0) >= 0.9 else mvp_result(frame, words))
+        if not big and len(e.bans) < BAN_READS and flat & {"BAN", "BANS"}:
+            a = bd.bans_area(frame, words)
+            if a is not None:
+                e.bans.append((a.copy(), bd.scale(frame)))
+        if e.bans and len(e.boards) >= BOARD_READS and not self.image and self._frames is None:
+            e.look(self.art)                     # the scoreboard's own numbers are in: this can't slow them down any more
         # your line: every frame of it and of the full boards has a vote
         own = bd.merge([bd.Board([q if n == i else bd.Row(0 if n < 6 else 1) for n in range(12)], i) for q in same[-5:]] + [b for b in e.boards if b.own == i])
         me = own.rows[i]
@@ -447,8 +525,48 @@ class LocalCV:
                 self.tracker.wrote(now, bd.read_pick(frame, self.ocr), False)
             if hid:
                 b = bd.read_tab(frame, self.ocr)
+                if b is not None and hasattr(self.tracker, "note_tab"):
+                    self.tracker.note_tab(now, b)
                 if b is not None and b.me is not None and {"kills", "deaths", "assists"} <= set(b.me.stats):
                     self._tab = (now, hid, dict(b.me.stats))
+
+    # ---- the replay code: the game prints it under the scoreboard of a match opened from CAREER > HISTORY
+    def _replay_code(self, frame, r: Reading) -> tuple[bool, dict | None]:
+        """(this is the scoreboard of a match already sent, a file that adds its replay code once two frames agree)."""
+        if self.image or not r.replay_id or not re.fullmatch(r"\d{9,14}", r.replay_id):
+            return False, None
+        from ..ledger import Ledger
+        from ..local_cv import board as bd
+        _i, own = bd.read_own(getattr(frame, "raw", frame), self.art) if self._layout(frame) else (None, None)
+        stats = own.stats if own is not None and {"kills", "deaths", "assists"} <= set(own.stats) else r.stats
+        kda = [stats.get(k) for k in ("kills", "deaths", "assists")]
+        led = Ledger(self.state_dir)
+        rec = led.for_code(r.replay_id, kda, r.result, r.duration_sec)
+        if rec is None or not rec.get("dur"):
+            return False, None
+        self._codes[(r.replay_id, *kda)] += 1
+        if self._codes[(r.replay_id, *kda)] != 2:
+            return True, None
+        return True, contract.build(
+            source_name="timestream-collector", source_version=__version__, source_kind="screen-capture", method="ocr",
+            confidence={"overall": 0.0}, needs_review=True, ended_at=datetime.fromtimestamp(rec["end"]).astimezone(),
+            mode=rec.get("modeName") or rec.get("mode") or "Other", result=rec["result"], hero_ids=[rec["hero"]],
+            match={"map": rec.get("map"), "durationSec": rec["dur"], "matchId": rec.get("matchId"), "replayId": r.replay_id},
+            me=dict(zip(("kills", "deaths", "assists"), kda)))
+
+    # ---- after a ranked match: your rank and what it gave or took (state/rank.json, read by Timestream; no name is kept)
+    def _read_rank(self, frame, words: list, r: Reading, now: float) -> None:
+        if self._rank.on is None:
+            return
+        try:
+            if not self._rank.active(now) or self._playing(now):
+                self._rank.stop()
+            elif frame is not None and not r.is_scoreboard:
+                got = self._rank.feed(now, words, frame.width, frame.height)
+                if got:
+                    print(f"[local_cv] rank: {got['name']}, {'?' if got['points'] is None else got['points']} points, {got['delta']:+d}")
+        except OSError as e:                     # never costs a match
+            print(f"[local_cv] rank not kept: {e}", file=sys.stderr)
 
     # ---- the scoreboard closed before everything was up
     def _finish(self, frame, em: Emission | None, now: float) -> bool:
@@ -562,7 +680,7 @@ class LocalCV:
         self._polls += 1
         every = int(self.c.get("full_ocr_every") or 0)
         hit = lambda ws: any(trig in norm(w.text if isinstance(w, Word) else w.get("t", "")) for w in ws for trig in TRIGGERS)
-        if (self.image or not band or not hasattr(ocr, "read_box") or self.machine.state in (BANNER, STABLE, LOCKED)
+        if (self.image or not band or not hasattr(ocr, "read_box") or self.machine.state in (BANNER, STABLE, LOCKED) or self._rank.active(self.clock())
                 or self._hot or (every and self._polls % every == 0)):
             t = time.perf_counter()
             words = ocr.read(frame.bgra, frame.width, frame.height)
@@ -612,9 +730,11 @@ class LocalCV:
     def poll(self) -> Iterable[tuple[str, dict]]:
         self.timing = {}
         t = time.perf_counter()
+        if self._frames is None and not self.image:
+            self._tell_state(self.clock())
         if self._rect is not None:
             start = self.clock()
-            if self._full_at is not None and 0 <= start - self._full_at < float(self.c["interval_sec"]) - 0.1 and self._fight(start):
+            if self._full_at is not None and 0 <= start - self._full_at < float(self.c["interval_sec"]) - 0.1 and (self._fight(start) or self._playing(start)):
                 self._feed_only(start)
                 self.timing["feed_only"] = (time.perf_counter() - t) * 1000
                 return []
@@ -627,6 +747,15 @@ class LocalCV:
         r = self.read(frame, words) if frame is not None else Reading(note="game window not found")
         self.last = r
         now = self.clock()
+        self._read_rank(frame, words, r, now)
+        if frame is not None and r.replay_id:
+            known, doc = self._replay_code(frame, r)
+            if known:                            # a match from the history, not one that just ended
+                if doc is None:
+                    return []
+                tag = "code-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+                self._docs[tag] = doc
+                return [(tag, doc)]
         if frame is not None:
             self._ensure_tracker(frame)
             r = self.last = self._end_screen(frame, words, r, now)
@@ -667,10 +796,11 @@ class LocalCV:
         r.match_id = r.match_id or self._match_id()
         self._ids.clear()
         extra: dict = {}
+        facts: dict | None = None
         when = left if left is not None else end.first if end else now
         if end or left is not None:
             extra["ended_at"] = datetime.now().astimezone() - timedelta(seconds=max(0.0, now - when))
-        from ..local_cv.board import from_match_id, length_from_id, lobby, role_of
+        from ..local_cv.board import breaks_from_id, from_match_id, length_from_id, lobby, match_score, role_of
         id_map, id_mode = from_match_id(r.match_id)
         if not r.duration_sec:                   # closed before the length was up
             r.duration_sec = length_from_id(r.match_id, when, len(getattr(self.tracker, "rounds", ())))
@@ -682,7 +812,7 @@ class LocalCV:
             m = None if old else self._card_mode(card, when, r.duration_sec)
             r.mode_text = id_mode if m is None else m
         r.map = id_map or r.map
-        brd = self._board(end)
+        brd = self._board(end, getattr(self, "art", None))
         if brd is not None:
             if brd.own is not None and end.own:        # your line had more frames to vote: a number they left open stays open
                 brd.rows[brd.own].stats = {f: v for f, v in r.stats.items()}
@@ -691,10 +821,14 @@ class LocalCV:
             if old:
                 print(f"[local_cv] in-match events left out: {old}", file=sys.stderr)
             elif hasattr(self.tracker, "finish"):
-                out = self.tracker.finish(when, r.duration_sec, brd, r.hero_id, r.result, r.map_type)
+                out = self.tracker.finish(when, r.duration_sec, brd, r.hero_id, r.result, r.map_type, breaks_from_id(r.match_id, when, r.duration_sec))
+                facts = out.get("abilities")
                 if end and end.big:
                     out["timeline"] = None     # the match page is made for 6v6
                 extra.update(events=out["events"] or None, timeline=out["timeline"], heroes=out["heroes"], seconds=out.get("seconds"))
+                tl = out["timeline"] or {}
+                if not old and not (end and end.big):
+                    extra["score"] = match_score(r.match_id, when, r.duration_sec, r.map_type, r.result, tl.get("rounds"), (tl.get("seen") or {}).get("from"))
                 self._keep_unknown_art(self.tracker.unknown_art())
                 try:
                     self._learn_art(getattr(self.tracker, "learned", []))
@@ -703,32 +837,67 @@ class LocalCV:
             else:
                 extra["events"] = self.tracker.events(end=when, duration=r.duration_sec) or None
             if left is not None and self._tab is not None and r.duration_sec:
-                self._top_up(r.stats, extra.get("events"), self._tab[0] - (when - r.duration_sec))
+                clock = getattr(self.tracker, "clock", None) or (lambda t: t - (when - r.duration_sec))
+                self._top_up(r.stats, extra.get("events"), clock(self._tab[0]))
             extra["proficiency"] = self.tracker.take_proficiency() or None
             self.tracker.reset()
         if brd is not None:
-            extra["lobby"] = lobby(brd, extra.get("heroes") or ([r.hero_id] if r.hero_id else []))
+            extra["lobby"] = lobby(brd, extra.get("heroes") or ([r.hero_id] if r.hero_id else []), r.result)
+        if end is not None and end.bans:
+            extra["bans"] = self._bans(end) or None
+        if end is not None and not self.image:
+            self._note_seen(end, r, when, extra)
         if extra.get("heroes"):                  # the scoreboard shows the hero you ended on, the match counts for the one you played most
             r.hero_id = extra["heroes"][0]
             r.role = role_of(r.hero_id) or r.role
         self._tab = None
         tag = "ocr-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+        if not self.image and not old and r.mode_text and contract.normalize_mode(r.mode_text)[0] == "Competitive":
+            self._rank.start(now, when, r.result, r.match_id)
         if not em.complete:
             p = self._draft(tag, em, extra.get("events"), extra.get("proficiency"))
             print(f"[local_cv] read the scoreboard but {', '.join(r.missing())} is missing: draft saved as {p.name}", file=sys.stderr)
             return []
+        for f in [] if self.image else baseline.doubtful(baseline.load(self.state_dir), r.hero_id, r.duration_sec, r.stats):
+            em.confidence["fields"][f] = min(baseline.ODD_SURE, em.confidence["fields"].get(f, 1.0))      # far off your usual: probably misread
         doc = self.to_doc(em, **extra)
         if set(extra) - {"ended_at"}:
             doc = self._keep_match_safe(em, doc, extra.get("ended_at"))
         self._docs[tag] = doc
+        if facts:
+            self.facts[tag] = facts
         return [(tag, doc)]
 
+    def _bans(self, end: EndScreen) -> list[str]:
+        """The heroes both frames agree on (one frame: that one). Nothing of the picture is saved."""
+        from ..local_cv.board import read_bans
+        try:
+            if getattr(end, "bans_read", None):
+                end.look(self.art)
+                got, seen = [f.result(timeout=BAN_WAIT) for f, _s in end.bans_read], [s for _f, s in end.bans_read]
+            else:
+                seen = [[] for _ in end.bans]
+                got = [read_bans(a, k, self.art, s) for (a, k), s in zip(end.bans, seen)]
+            end.bans_seen = [{"height": size, "heroes": b, "sizes": s} for (size, b), s in zip(got, seen)]
+        except Exception as ex:              # new and untried: it never costs the match
+            end.bans_seen = [{"error": type(ex).__name__}]
+            print(f"[local_cv] bans not read: {ex}", file=sys.stderr)
+            return []
+        n = Counter(h for _size, b in got for h in b)
+        out = [h for h, c in n.most_common(12) if c == len(got)]
+        print(f"[local_cv] bans: {len(out)} heroes, picture height {[size for size, _b in got]}", file=sys.stderr)
+        return out
+
     @staticmethod
-    def _board(end: EndScreen | None):
+    def _board(end: EndScreen | None, art=None):
         if end is None or not end.boards:
             return None
-        from ..local_cv.board import merge
-        return merge(end.boards)
+        from ..local_cv.board import merge, no_twins
+        b = merge(end.boards)
+        for r in b.rows if art is not None else ():      # over all frames together the picture is clearer than in any one of them
+            if not r.hero_id and not r.twin and r.strip is not None:
+                r.hero_id, r.hero_conf = art.match_strip(r.strip)
+        return no_twins(b)
 
     @staticmethod
     def _old_screen(r: Reading, end: float) -> str:
@@ -765,6 +934,52 @@ class LocalCV:
             pic = bd.to_frame(a if strips else a[7:31, 18:60])
             pngio.write(d / f"{tag}-{i}.png", pic, (0, 0, pic.width, pic.height))
 
+    def _note_seen(self, end: EndScreen, r: Reading, when: float, extra: dict) -> None:
+        """state/board_seen.json: what the last end scoreboards gave the readers nobody could try on a real one yet, so that one real match
+        is enough to correct them. Hero IDs, counts and scores of looks: no picture, no word, no name, no player's ID."""
+        lob = extra.get("lobby") or []
+        row = {"t": round(when), "matchId": r.match_id, "mode": r.mode_text, "result": r.result, "boards": len(end.boards), "ownFrames": len(end.own),
+               "bansWord": len(end.bans), "bans": getattr(end, "bans_seen", []), "awards": [x["award"] for x in lob if x.get("award")],
+               "stars": [sum(1 for q in b.rows if q.star) for b in end.boards]}
+        p = self.state_dir / "board_seen.json"
+        try:
+            try:
+                old = [x for x in json.loads(p.read_text(encoding="utf-8"))["seen"] if isinstance(x, dict)]
+            except (OSError, ValueError, KeyError, TypeError):
+                old = []
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"v": 1, "seen": [*old, row][-10:]}), encoding="utf-8")
+            os.replace(tmp, p)
+        except (OSError, TypeError, ValueError) as ex:       # never costs a match
+            print(f"[local_cv] what was seen is not kept: {ex}", file=sys.stderr)
+
+    @staticmethod
+    def _without(doc: dict, why: str) -> str:
+        """Takes the one part the contract refused out of doc; its name, or "" when it isn't a part that can go."""
+        m = re.match(r"timeline\.(\w+)", why)
+        tl = doc.get("timeline")
+        if m and isinstance(tl, dict):
+            k = m.group(1)
+            for part in ("kl", "ft", "uc", "rounds") if k == "too" else (k,):
+                if part == "lob" and tl.get("lob"):
+                    tl["lob"] = []                           # the kills stay, without the rows they point at
+                    tl["kl"] = [[*x[:2], -1, -1, *x[4:]] for x in tl.get("kl") or [] if len(x) == 6]
+                elif part in tl and part not in ("v", "lob"):
+                    del tl[part]
+                else:
+                    doc.pop("timeline")
+                    return "timeline"
+            return "timeline." + k
+        for k, at in (("bans", doc.get("match")), ("score", doc.get("match")), ("lobby", doc), ("proficiency", doc)):
+            if k in why and isinstance(at, dict) and at.get(k):
+                at.pop(k)
+                return k
+        if "event" in why and doc.get("events"):
+            doc.pop("events")
+            return "events"
+        return ""
+
     def _keep_match_safe(self, em: Emission, doc: dict, ended_at: datetime | None = None) -> dict:
         """The scoreboard is the source of truth: if the in-match extras would get the file refused, they are
         dropped and the match goes without them (source.liveDropped says why)."""
@@ -773,6 +988,20 @@ class LocalCV:
             contract.validate(doc, **lists)
             return doc
         except contract.ContractError as ex:
+            less, gone, why = copy.deepcopy(doc), [], str(ex)
+            for _ in range(8):                   # one bad part doesn't cost the others: all fights of a match went with one row on 2026-12-24
+                part = self._without(less, why)
+                if not part:
+                    break
+                gone.append(part)
+                try:
+                    contract.validate(less, **lists)
+                except contract.ContractError as again:
+                    why = str(again)
+                    continue
+                less["source"]["liveDropped"] = f"only {', '.join(dict.fromkeys(gone))}: {ex}"[:160]
+                print(f"[local_cv] sent without {', '.join(dict.fromkeys(gone))}: {ex}", file=sys.stderr)
+                return less
             base = self.to_doc(em, ended_at=ended_at)
             try:
                 contract.validate(base, **lists)
@@ -783,9 +1012,11 @@ class LocalCV:
             return base
 
     def committed(self, tag: str) -> None:
+        self.facts.pop(tag, None)
         self._docs.pop(tag, None)
 
     def failed(self, tag: str, why: str) -> None:
+        self.facts.pop(tag, None)
         doc = self._docs.pop(tag, None)
         d = self.state_dir / "rejected"
         d.mkdir(parents=True, exist_ok=True)
@@ -794,6 +1025,7 @@ class LocalCV:
         (d / f"{tag}.json.why.txt").write_text(why + "\n", encoding="utf-8")
 
     def skipped(self, tag: str, why: str) -> None:
+        self.facts.pop(tag, None)
         self._docs.pop(tag, None)
         print(f"[local_cv] {tag}: {why}", file=sys.stderr)
 
@@ -801,7 +1033,7 @@ class LocalCV:
     @staticmethod
     def to_doc(em: Emission, ended_at: datetime | None = None, events: list | None = None,
                proficiency: list | None = None, lobby: list | None = None, timeline: dict | None = None,
-               heroes: list | None = None, seconds: dict | None = None) -> dict:
+               heroes: list | None = None, seconds: dict | None = None, bans: list | None = None, score: str | None = None) -> dict:
         r = em.reading
         me = {k: v for k, v in r.stats.items()}
         me["role"] = r.role
@@ -812,7 +1044,8 @@ class LocalCV:
             method="ocr", confidence=em.confidence, needs_review=em.needs_review,
             ended_at=ended_at or datetime.now().astimezone(), mode=r.mode_text or "Other", result=r.result,
             hero_ids=list(dict.fromkeys([*(heroes or []), r.hero_id])),
-            match={"map": r.map, "durationSec": r.duration_sec, "replayId": r.replay_id, "matchId": r.match_id}, me=me,
+            match={"map": r.map, "durationSec": r.duration_sec, "replayId": r.replay_id, "matchId": r.match_id,
+                   **({"score": score} if score else {}), **({"bans": list(bans)} if bans else {})}, me=me,
             events=events, proficiency=proficiency, lobby=lobby, timeline=timeline)
 
     def _draft(self, tag: str, em: Emission, events: list | None = None, proficiency: list | None = None) -> Path:

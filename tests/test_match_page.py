@@ -132,6 +132,45 @@ class Scoreboard(unittest.TestCase):
         a.add("strip", HEROES[0], picture(0))
         self.assertEqual([r.hero_id for r in bd.read_board(frame(scoreboard()), a).rows], [HEROES[0]] + [None] * 11)
 
+    def test_mvp_and_svp_stand_beside_their_rows(self):
+        def marked(*rows):
+            px = scoreboard()
+            for i in rows:
+                y, x = int(540 + bd.ROW_Y[i]), 960 + bd.STAR_CX
+                px[y - 14:y + 14, x - 30:x + 5] = 235
+            return bd.read_board(frame(px), art())
+        b = marked(OWN, 8)
+        self.assertEqual([i for i, r in enumerate(b.rows) if r.star], [OWN, 8])
+        self.assertEqual([r.star for r in bd.merge([b, b, marked()]).rows].count(True), 2)
+        self.assertEqual([i for i, r in enumerate(marked().rows) if r.star], [])
+        self.assertEqual([i for i, r in enumerate(marked(1, 2, 8).rows) if r.star], [8])          # two on one team: neither
+        for result, mine, theirs in (("win", "MVP", "SVP"), ("loss", "SVP", "MVP"), ("draw", None, None)):
+            rows = bd.lobby(b, None, result)
+            self.assertEqual((rows[OWN].get("award"), rows[8].get("award"), sum("award" in r for r in rows)), (mine, theirs, 2 if mine else 0))
+
+    def test_the_score_of_a_best_of_three(self):
+        s = lambda n, result="win", kind="Domination", seen=0: bd.match_score(None, 0, 600, kind, result, [{}] * n, seen)   # noqa: E731
+        self.assertEqual((s(2), s(3), s(2, "loss"), s(3, "loss")), ("2-0", "2-1", "0-2", "1-2"))
+        self.assertEqual((s(1), s(3, kind="Convoy"), s(2, seen=200), s(3, seen=200), s(2, "draw")), (None, None, None, "2-1", None))
+
+    def test_a_close_skin_needs_a_clear_lead(self):
+        """Tonight's God Quarry: Cloak & Dagger 0.54 and the next 0.29. A look that is only half alike counts when nobody else comes near."""
+        pick = heroart.HeroArt._pick
+        self.assertEqual(pick([(0.42, "a"), (0.17, "b")], heroart.MIN_STRIP)[0], "a")
+        self.assertIsNone(pick([(0.42, "a"), (0.30, "b")], heroart.MIN_STRIP)[0])
+        self.assertIsNone(pick([(0.38, "a"), (0.10, "b")], heroart.MIN_STRIP)[0])
+        self.assertIsNone(pick([(0.55, "a"), (0.45, "b")], heroart.MIN_STRIP)[0])
+
+    def test_all_frames_together_name_a_row_no_single_frame_could(self):
+        from types import SimpleNamespace
+        from timestream_collector.adapters.local_cv import LocalCV
+        one = full_board()
+        for r in one.rows:
+            r.hero_id, r.hero_conf = None, 0.0
+        end = SimpleNamespace(boards=[one, one])
+        self.assertEqual([r.hero_id for r in LocalCV._board(end, art()).rows], HEROES)
+        self.assertEqual([r.hero_id for r in LocalCV._board(end).rows], [None] * 12)
+
     def test_frames_vote_and_a_tie_is_left_out(self):
         def one(kills):
             b = bd.Board([bd.Row(0 if i < 6 else 1) for i in range(12)], 0)
@@ -194,6 +233,39 @@ class KillFeed(unittest.TestCase):
         k.kills = [q]
         self.assertEqual(k.link(full_board()), [(0, 7)])
 
+    def test_a_row_read_for_the_wrong_team_counts_once(self):
+        """2026-12-23: one look at a row gave it to the other team, and the same death was listed on both sides."""
+        b = full_board()
+        real = kill(100, 9, 1)                                 # theirs kills yours
+        ghost = kill(103, 3, 7)                                # the same row, sides swapped: row 1's hero dies as one of theirs
+        ghost.by_hero, ghost.of_hero = real.by_hero, real.of_hero
+        self.assertEqual([k for k, _a, _b in fd.one_side([(real, 9, 1), (ghost, -1, -1)], b)], [real])
+        self.assertEqual([k for k, _a, _b in fd.one_side([(ghost, -1, -1), (real, 9, 1)], b)], [real])       # wrong first, right after
+        ghost.t = 112                                          # that row is long gone: something else
+        self.assertEqual(len(fd.one_side([(real, 9, 1), (ghost, -1, -1)], b)), 2)
+
+    def test_the_same_hero_on_both_teams_may_die_twice(self):
+        """Only the scoreboard can tell a double from two real deaths there: one death more than it counts is a double."""
+        b = full_board()
+        b.rows[7].hero_id = HEROES[1]
+        first, second = kill(100, 9, 1), kill(102, 0, 7)
+        second.of_hero, second.by_hero = HEROES[1], None
+        both = [(first, 9, 1), (second, -1, 7)]
+        self.assertEqual(len(fd.one_side(both, b)), 2)         # their team died more often than that
+        for i in range(6, 12):
+            b.rows[i].stats["deaths"] = 0
+        self.assertEqual([k for k, _a, _b in fd.one_side(both, b)], [first])
+        b.rows[8].stats.pop("deaths")                          # a number nobody read proves nothing
+        self.assertEqual(len(fd.one_side(both, b)), 2)
+        self.assertEqual(len(fd.one_side(both, None)), 2)
+
+    def test_too_many_kills_alone_drops_nothing(self):
+        b = full_board()
+        for r in b.rows:
+            r.stats["deaths"] = 0
+        ks = [(kill(100, 0, 7), 0, 7), (kill(101, 9, 1), 9, 1)]      # more than the scoreboard has, but no two are the same row
+        self.assertEqual(fd.one_side(ks, b), ks)
+
 
 class Tracker(unittest.TestCase):
     """The match starts at 1000 and lasts 600 s."""
@@ -208,6 +280,41 @@ class Tracker(unittest.TestCase):
     def events(self, out, kind):
         return [(e["at"], e["data"]) for e in out["events"] if e["type"] == kind]
 
+    def test_breaks_between_rounds_are_not_play_time(self):
+        """Two breaks of 59 s: 600 s on the clock are 718 s on the wall. Your charge stands still in them."""
+        charge = [(882.0 + q, 5 + q // 4) for q in range(0, 100, 4)] + [(982.0 + q, 30) for q in range(0, 60, 5)] + [(1042.0 + q, 31 + q // 5) for q in range(0, 200, 5)] \
+            + [(1242.0 + q, 71) for q in range(0, 60, 5)] + [(1302.0 + q, 72 + q // 12) for q in range(0, 290, 5)]
+        for many in (2, None):                                         # the match ID says so, or only seen
+            t = MatchTracker("", None, art())
+            t.start, t.last, t.charge = 870.0, 1600.0, list(charge)
+            t.kf.kills = [kill(892, OWN, 7, "kill"), kill(975, 0, 8), kill(1060, 9, 1), kill(1240, 0, 6), kill(1590, 6, OWN)]
+            out = t.finish(1600, 600, full_board(), HEROES[OWN], "win", "Domination", many)
+            at = [k[0] for k in out["timeline"]["kl"]]
+            self.assertEqual(len(at), 5, many)                         # nothing of round 1 is lost
+            for got, want in zip(at, (10, 93, 119, 299, 590)):
+                self.assertAlmostEqual(got, want, delta=6)
+            self.assertEqual((len(out["timeline"]["rounds"]), out["timeline"]["rounds"][-1]["w"]), (3, 1))
+            self.assertEqual((out["timeline"]["seen"]["from"], out["timeline"]["seen"]["to"]), (0.0, 600))
+            self.assertEqual(at, sorted(at))
+        t = MatchTracker("", None, art())
+        t.start, t.last, t.charge = 1000.0, 1600.0, [(1000.0 + q, 1 + q // 7) for q in range(0, 600, 5)]
+        t.kf.kills = [kill(1100, OWN, 7, "kill")]
+        self.assertEqual(t.finish(1600, 600, full_board(), HEROES[OWN], "win", "Convoy")["timeline"]["kl"][0][0], 100.0)     # no break: nothing moves
+
+    def test_the_ult_number_at_both_sizes(self):
+        """The number is a tenth taller on a 16:9 screen; read at the other size every 8 was a 6 and 10 was 11."""
+        from timestream_collector.local_cv import digits
+        for k in digits.ULT_K:
+            for n in (8, 10, 18, 28, 60, 68, 80, 83, 86, 88, 98, 47):
+                w, h = int(140 * k), int(64 * k)
+                big = np.zeros((h, w), np.float32)
+                x = w // 2 - 18 * len(str(n))
+                for c in str(n):
+                    big[h // 2 - 30:h // 2 + 30, x:x + 30] = np.maximum(big[h // 2 - 30:h // 2 + 30, x:x + 30], digits.shapes()["clock"][int(c)])
+                    x += 36
+                px = digits.resize(np.dstack([big * 255] * 3), 140, 64)
+                self.assertEqual(digits.read_percent(px, 140, 64)[0], n, (k, n))
+
     def test_fights_deaths_and_kills(self):
         out = self.run_match([kill(1100, OWN, 7, "kill"), kill(1103, 0, 8), kill(1110, 9, 1),        # 2-1: even
                               kill(1200, 6, OWN), kill(1204, 7, 3), kill(1300, 0, 6)])               # 0-2: lost; one alone: no fight
@@ -215,6 +322,19 @@ class Tracker(unittest.TestCase):
         self.assertEqual(self.events(out, "fight"), [(100.0, {"end": 110.0, "result": "even", "us": 2, "them": 1, "open": 1}),
                                                      (200.0, {"end": 204.0, "result": "loss", "us": 0, "them": 2, "open": -1})])
         self.assertEqual(self.events(out, "death"), [(200.0, {"killerHeroId": HEROES[6], "cause": None, "us": 6, "them": 6, "life": 200})])
+
+    def test_the_mvp_mark_does_not_cost_the_fights(self):
+        """2026-12-24: the star on the end scoreboard put "aw" in a row, the check refused it, and a whole game's fights were dropped."""
+        real = full_board
+
+        def with_stars():
+            b = real()
+            b.rows[2].star = b.rows[8].star = True
+            return b
+        with mock.patch(__name__ + ".full_board", with_stars):
+            tl = self.run_match([kill(1100, OWN, 7, "kill"), kill(1103, 0, 8)])["timeline"]
+        self.assertEqual(sorted(r["aw"] for r in tl["lob"] if "aw" in r), ["MVP", "SVP"])
+        contract.check_timeline(tl)
 
     def test_timeline_validates_and_adds_up(self):
         out = self.run_match([kill(1100, OWN, 7, "kill"), kill(1103, 0, 8), kill(1200, 6, OWN)])
@@ -324,6 +444,7 @@ class TimelineRules(unittest.TestCase):
         self.bad(lambda t: t["lob"][0].update(h=["Somebody"]))
         self.bad(lambda t: t["lob"][1].update(me=1))
         self.bad(lambda t: t["lob"][0].update(k=-1))
+        self.bad(lambda t: t["lob"][0].update(aw="Somebody"))
         self.bad(lambda t: t["kl"].append([10, 1, 0, 99, "", ""]))
         self.bad(lambda t: t["kl"].append([10, 1, 0, 1, "Somebody", ""]))
         self.bad(lambda t: t["ft"].append({"s": 20, "e": 10, "w": 1, "us": 2, "th": 0}))

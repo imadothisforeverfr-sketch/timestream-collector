@@ -55,7 +55,7 @@ on), take hand-written match files (`manual_import`), read your end-of-match sco
 ## How screen reading works (`local_cv`)
 
 - Finds the game window by its title (like the taskbar does) and copies only that rectangle of the screen.
-  The game's process is never opened; no game files, memory, logs, hooks or Overwolf.
+  The game's process is never opened; no game files (except your own saved replay files, opt-in, see [extras](#extras-before-a-match-is-sent-enrich-opt-in)), memory, logs, hooks or Overwolf.
 - **The current scoreboard is read by its layout** (`local_cv\board.py`): the 12 rows and their columns sit at known
   places, numbers are read by shape (`digits.py`), your row is the lilac one with gold numbers, and the map, map type
   and match length come from the top right. On a window that isn't 16:9 (1680x1050) the board first shows at one size
@@ -134,7 +134,7 @@ is any other 16:9 to 16:10 size (the measured places are scaled to it, also when
 
 Regions, colours and thresholds come from the profile's `calibration.json`. The scoreboard stays the source of
 truth: in-match detections are events only (each kill / death carries `"hint": {"src": "live_cv", "heroConf": n}`),
-and if they would get a match file refused they are dropped and the match goes without them (`source.liveDropped`).
+and a part that would get the match file refused is left out, the rest stays (`source.liveDropped` says which).
 
 ```powershell
 python collector.py --calibrate --profile 1680x1050@100
@@ -185,6 +185,29 @@ Order: API → hand entry → screen read. One inbox file per match:
 - Timestream keeps the first copy it gets. A screen read already sent isn't replaced by a later API copy
   (that copy is skipped, not sent twice).
 
+## Extras before a match is sent (`enrich`, opt-in)
+
+`"enrich": {"enabled": true}` in `collector.json`. `enrich.py` runs in `Router.send`, after the duplicate check and before the atomic write. It only fills empty fields; if anything goes wrong the match goes out as it was.
+`state\sent.json` notes which fields were added. The older contract profile gets the match without them.
+
+| Field in `me` | From | Status |
+|---|---|---|
+| `finalHitsByAbility`, `deathsByAbility`: `[{heroId, name, count}]` | the icon between the two names in the kill feed (`local_cv/abilityart.py`) | works on recorded clips, not yet seen in a live match |
+| `healingReceivedBySource`, `damageByAbility`, `damageByEnemy` | your own replay file (`replay_parser.py`) | no source: no replay file has been seen and none is decoded |
+
+- **Abilities.** The killer's hero is known from the picture, so only that hero's icons are compared (424 icons, 56 heroes, `data/abilityart.npz`, made by `tools/pack_abilities.py` from the official hero pages). It counts final hits, not damage.
+  A name needs a score of 0.62 and a lead of 0.10; otherwise it counts under `name: null`. On 26 clips not used to set those limits: 697 kill rows, 424 named, checked by eye, 3 doubtful (a white flash over the icon).
+  Some weapons have a second look with no official icon, or one the feed draws differently. `data/abilityseen.npz` holds eleven of those (nine abilities of Gorr, Emma Frost, Black Cat, Jubilee and Squirrel Girl), cut out of half of the clips; the pixels are the icon only, no name.
+  Measured on the other half, without the kills both halves show (48 of your own rows, 256 in all): your own named 30 -> 39, all 145 -> 158, every new name right by eye. It also corrects a wrong one: the sword of Gorr's ultimate (Annihilablade) was called All-Black; the HUD shows the ultimate running in each of those kills.
+  Still unknown: Psylocke's and Rogue's second looks, plain melee hits. The strips can hold names, so they stay in memory.
+- **The replay after your death** (`board.view`, always on). "PAST LIVES" next to the countdown is your death as your killer saw it: the kill feed comes again with the teams swapped, and the killer's own kills on the white bar that otherwise marks yours. Those rows are not counted. Under "SPECTATING" the white rows are the teammate's, so they are not taken for yours.
+  The two words are told by shape: 0.64 and up on 32 recordings when there, at most 0.35 when not (limit 0.5). On 16 clips with deaths 4 rows went, all wrong; one was the enemy's kill of you counted as your kill.
+- **`--inspect-replay PATH`** says what a file is (Unreal replay container, RivalsData export, video, archive) and what can be read from it. Read only, nothing is sent, no names, IDs or keys are printed; logs, packages and settings are refused.
+  `DECODERS` is empty on purpose: a reader goes in only after a real file has been checked against its scoreboard. Until then the answer is "Not captured locally".
+
+- **`replay_service`** (opt-in, off, nothing built in) sends the replay ID and your key to the https address you enter, and takes back only your own numbers and events in the format `timestream-replay.v1` (see `adapters/replay_service_adapter.py`).
+  No known service answers this. It waits 3 s by default, 5 s at most; without an answer the match goes out as it was.
+
 ## Contract versions (`contract.profile`)
 
 - **`timestream-2.0.1`** (the default when there's no `collector.json`): modes Quick Play / Competitive / Other,
@@ -228,6 +251,8 @@ python collector.py --status
 A good file moves to `inbox\done\` within a second or two; a bad one to `inbox\rejected\` with a `.why.txt`.
 
 ## Tests
+
+Set `OPENBLAS_NUM_THREADS=1` first (the collector does so itself), above all when running test files at the same time: numpy's helper threads otherwise wait for each other and the ban test runs into its 20 s limit.
 
 ```powershell
 python -m unittest discover -s tests -v

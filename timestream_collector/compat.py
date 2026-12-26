@@ -24,6 +24,7 @@ class Profile:
     grind_mode: str | None = None   # the native 18v18 mode value, when confirmed
     ocr_kind: str | None = None     # the native OCR kind value, when confirmed
     api_kind: str | None = None     # the native API kind value, when confirmed
+    extras: bool = False            # the enrich.py fields; an older inbox gets the match without them
 
 
 LEGACY = Profile("timestream-2.0.1", contract.MODES, contract.KINDS)
@@ -41,13 +42,16 @@ def profile(cfg: dict | None) -> Profile:
     ok = c.get("ocr_kind") or contract.OCR_KIND
     ak = c.get("api_kind") or contract.API_KIND
     return Profile("confirmed", modes, kinds, gm if gm in lm else None, ok if ok in lk else None,
-                   ak if ak in lk else None)
+                   ak if ak in lk else None, extras=True)
 
 
 def apply(doc: dict, prof: Profile = LEGACY) -> dict:
     """Return a copy shaped for `prof`."""
     d = copy.deepcopy(doc)
     m, src = d.get("match") or {}, d.get("source") or {}
+    if not prof.extras:
+        for k in contract.EXTRA_ME:
+            (d.get("me") or {}).pop(k, None)
     if prof.grind_mode and m.get("mode") == contract.GRIND_MODE and m.get("modeName") == contract.GRIND_MODE_NAME:
         m["mode"] = prof.grind_mode            # modeName stays, for older readers
     if prof.ocr_kind and src.get("kind") == "screen-capture" and src.get("method") == "ocr":

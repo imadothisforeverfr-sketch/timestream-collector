@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -124,6 +126,33 @@ class Watch(unittest.TestCase):
             cli.watch(router, 1.0, max_polls=2)
             self.assertAlmostEqual(sleep.call_args_list[1].args[0], 0.15)   # the adapter asked for sooner
         self.assertEqual(router.run.call_count, 4)
+
+
+class TellState(unittest.TestCase):
+    def test_live_json_says_when_you_play(self):
+        with tempfile.TemporaryDirectory() as d:
+            ad = LocalCV({}, state_dir=Path(d))
+            f = Path(d) / "live.json"
+            said = lambda: json.loads(f.read_text(encoding="utf-8"))
+            on = [False]
+            ad._playing = lambda now: on[0]
+            ad._tell_state(100.0)
+            self.assertEqual((said()["v"], said()["playing"]), (1, False))
+            f.unlink()
+            ad._tell_state(500.0)
+            self.assertFalse(f.exists())            # nothing new: not written again
+            on[0] = True
+            ad._tell_state(501.0)
+            self.assertTrue(said()["playing"])
+            f.unlink()
+            ad._tell_state(505.0)
+            self.assertFalse(f.exists())
+            ad._tell_state(511.0)
+            self.assertTrue(said()["playing"])      # still playing: again every SAY_SEC
+            self.assertLess(abs(said()["t"] - time.time()), 5)
+            on[0] = False
+            ad._tell_state(512.0)
+            self.assertFalse(said()["playing"])
 
 
 class GoldRow(unittest.TestCase):

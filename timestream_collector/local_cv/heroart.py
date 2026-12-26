@@ -24,6 +24,11 @@ FEED_IN_STRIP = 13                   # where that window starts inside the half-
 FEED_PAD = (4, 2)                    # margin kept around feed templates
 MIN_STRIP, MIN_FEED, LEAD = 0.52, 0.52, 0.12   # measured: the right hero 0.59-0.95, the best wrong one <= 0.40
 
+MIN_CLEAR, CLEAR_LEAD = 0.40, 0.18   # a skin close to a known one: less alike, but far ahead of every other hero (wrong 1 in 584)
+FAR = (10, 9)                        # how far off a row that is still sliding in can be
+FAR_MIN, FAR_LEAD = 0.70, 0.25       # measured (2026-12-24): 143 pictures with their own hero hidden, best wrong one 0.59
+MIN_DRAWING = 45.0                   # how much a crop's pixels vary: hero art 52-85, a bare wall or sky at most 42
+
 
 def detail(a: np.ndarray, r: int = BLUR) -> np.ndarray:
     """The picture minus a blurred copy: flat background (purple for your team, red for theirs, the scene behind the
@@ -116,7 +121,8 @@ class HeroArt:
         if not sc:
             return None, 0.0
         s, h = sc[0]
-        ok = s >= floor and s - (sc[1][0] if len(sc) > 1 else 0.0) >= LEAD
+        lead = s - (sc[1][0] if len(sc) > 1 else 0.0)
+        ok = s >= floor and lead >= LEAD or s >= MIN_CLEAR and lead >= CLEAR_LEAD
         return (h if ok else None), round(max(0.0, s), 2)
 
     def strip_scores(self, strip: np.ndarray) -> list[tuple[float, str]]:
@@ -148,6 +154,13 @@ class HeroArt:
     def match_feed(self, crop: np.ndarray, x0: int, y0: int, rx: int = 4, ry: int = 4) -> tuple[str | None, float]:
         return self._pick(self.feed_scores(crop, x0, y0, rx, ry), MIN_FEED)
 
+    def match_far(self, crop: np.ndarray, x0: int, y0: int) -> tuple[str | None, float]:
+        """For a kill feed crop nothing else named: the row was still sliding in, so the picture sits up to FAR columns and rows off its place.
+        More places to look at, so it has to be a much clearer match."""
+        sc = self.feed_scores(crop, x0, y0, *FAR)
+        lead = sc[0][0] - (sc[1][0] if len(sc) > 1 else 0.0) if sc else 0.0
+        return (sc[0][1] if sc and sc[0][0] >= FAR_MIN and lead >= FAR_LEAD else None), (float(sc[0][0]) if sc else 0.0)
+
     def find_feed(self, band: np.ndarray, y0: int, ry: int = 3) -> tuple[int, float] | None:
         """(x, score) of the best hero picture anywhere along a kill-feed row, or None: where the killer's portrait is
         when OCR missed the names."""
@@ -163,6 +176,38 @@ class HeroArt:
             if m[i] > best[1]:
                 best = (i * 2, float(m[i]))
         return best if best[1] >= MIN_FEED else None
+
+
+def find_all(art: "HeroArt", area: np.ndarray, floor: float = 0.62, most: int = 12,
+             tops: list | None = None) -> list[tuple[str, float, int, int]]:
+    """[(hero, score, x, y)] of every hero picture in `area` (already sized so that a picture is FEED_H high), left to
+    right. Stricter than the kill feed, where the place is known: here every spot is tried, so chance gets more goes.
+    tops gets the five best looks, taken or not: [hero, score, x, y, lead over the next hero]."""
+    _S, F = art._mats()
+    H, W = area.shape[:2]
+    if not len(F) or H < FEED_H or W < FEED_W:
+        return []
+    d, near, hits, looks = detail(area), [], [], []
+    for y in range(0, H - FEED_H + 1, 2):             # every second pixel first ...
+        w = unit(np.stack([d[y:y + FEED_H, x:x + FEED_W] for x in range(0, W - FEED_W + 1, 2)]))
+        top = (w @ F.T).max(1)
+        near += [(float(top[i]), i * 2, y) for i in np.flatnonzero(top >= floor * 0.6).tolist()]
+    spots = {(x + dx, y + dy) for _s, x, y in sorted(near, reverse=True)[:150] for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+             if 0 <= x + dx <= W - FEED_W and 0 <= y + dy <= H - FEED_H}
+    for x, y in sorted(spots):                        # ... then all around the likely ones
+        sc = art._best(art._Fids, unit(d[None, y:y + FEED_H, x:x + FEED_W])[0] @ F.T)
+        lead = sc[0][0] - (sc[1][0] if len(sc) > 1 else 0.0)
+        looks.append([sc[0][1], round(float(sc[0][0]), 2), int(x), int(y), round(float(lead), 2)])
+        if sc[0][0] >= floor and lead >= LEAD:
+            hits.append((sc[0][0], sc[0][1], x, y))
+    for k in sorted(looks, key=lambda k: -k[1]) if tops is not None else ():
+        if len(tops) < 5 and all(abs(k[2] - o[2]) >= FEED_W * 0.6 or abs(k[3] - o[3]) >= FEED_H * 0.8 for o in tops):
+            tops.append(k)
+    out: list[tuple[str, float, int, int]] = []
+    for s, h, x, y in sorted(hits, reverse=True):     # the best spot of each picture; a hero is banned once
+        if len(out) < most and all(h != o[0] and (abs(x - o[2]) >= FEED_W * 0.6 or abs(y - o[3]) >= FEED_H * 0.8) for o in out):
+            out.append((h, round(s, 2), x, y))
+    return sorted(out, key=lambda o: o[2])
 
 
 def feed_vs_strips(crop: np.ndarray, strips: list[np.ndarray], x0: int, y0: int, rx: int = 4, ry: int = 4) -> np.ndarray:

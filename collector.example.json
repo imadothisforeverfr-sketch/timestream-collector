@@ -41,6 +41,18 @@
     "game_modes": {},
     "maps": {}
   },
+  "enrich": {
+    "enabled": false,
+    "abilities": true,
+    "replay_files": true,
+    "replay_folder": null
+  },
+  "replay_service": {
+    "enabled": false,
+    "url": "",
+    "api_key": "",
+    "timeout_sec": 3
+  },
   "router": {
     "ocr_grace_sec": 240,
     "ocr_direct_modes": ["18v18"],

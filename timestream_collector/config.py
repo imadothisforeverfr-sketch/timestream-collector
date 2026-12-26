@@ -27,6 +27,12 @@ DEFAULTS: dict = {
                  "timeout_sec": 10.0, "cache_ttl_sec": 300.0, "min_interval_sec": 120.0, "backfill_hours": 6.0,
                  # game_mode_id / match_map_id -> names; the API docs don't list them, so unknown ids stay "Other"
                  "game_modes": {}, "maps": {}},
+    # opt-in: facts added to a match just before it is sent (enrich.py). abilities = which ability made your final hits
+    # and got you, off the kill feed (needs local_cv.live); replay_files = your own saved replay file, when there is one
+    "enrich": {"enabled": False, "abilities": True, "replay_files": True, "replay_folder": None},
+    # opt-in: your numbers of a match from a replay service, asked by replay ID (adapters/replay_service_adapter.py).
+    # No service is built in: without an address and a key nothing is asked
+    "replay_service": {"enabled": False, "url": "", "api_key": "", "timeout_sec": 3.0},
     # cascade: how long a screen read waits for the API / a hand entry of the same match before it is sent
     "router": {"ocr_grace_sec": 240.0, "ocr_direct_modes": ["18v18"], "match_window_sec": 900.0},
 }

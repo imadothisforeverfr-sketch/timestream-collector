@@ -420,6 +420,8 @@ class LiveGate(Base):
         (doc,) = [json.loads(p.read_text(encoding="utf-8")) for p in box.glob("*.json")]
         self.assertNotIn("events", doc)
         self.assertIn("victimName", doc["source"]["liveDropped"])
+        self.assertFalse((Path(self.tmp.name) / "state" / "board_seen.json").exists() and "Rival1" in
+                         (Path(self.tmp.name) / "state" / "board_seen.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["me"]["kills"], 18)   # the scoreboard's numbers, untouched
 
 

@@ -44,11 +44,15 @@ EVENT_DATA_KEYS = {
 # "timeline": what the scoreboard and the kill feed say about the whole match, as teams, hero IDs and row numbers.
 # Shapes and limits are Timestream's own saved-match keys (lob, kl, ft, uc, tm, rounds); check_timeline() has the rules.
 TIMELINE_KEYS = ("v", "lob", "kl", "ft", "uc", "tm", "rounds", "seen")
-LOB_KEYS = ("s", "me", "h", "k", "d", "a", "fh", "dmg", "heal", "blk", "fk", "fd", "kw")
+LOB_KEYS = ("s", "me", "h", "k", "d", "a", "fh", "dmg", "heal", "blk", "fk", "fd", "kw", "aw")
 FIGHT_RESULTS = ("win", "loss", "even")
 DEATH_CAUSES = ("picked first", "staggered", "traded", "enemy ult", "out of position", "caught alone", "no escape")
 PROF_KEYS = ("heroId", "level", "points", "pointsToNext")
 MAX_PROF_ROWS = 60
+# opt-in extras about you (enrich.py), left out when unknown: me.<field> = [{the keys here, ..., a whole number}]
+EXTRA_ME = {"finalHitsByAbility": ("heroId", "name", "count"), "deathsByAbility": ("heroId", "name", "count"),
+            "healingReceivedBySource": ("heroId", "healing"), "damageByEnemy": ("heroId", "damage"),
+            "damageByAbility": ("name", "damage")}
 UID_KEYS = ("uid", "playerid", "player_id", "player_uid")
 
 
@@ -59,7 +63,7 @@ def is_uid_key(k: str) -> bool:
 
 
 LOBBY_KEYS = ("team", "isMe", "name", "heroIds", "kills", "deaths", "assists",
-              "damageDealt", "healingGiven", "damageBlocked")
+              "damageDealt", "healingGiven", "damageBlocked", "award")
 METHODS = ("ocr", "api", "manual", "sample", "other")   # extra source.method: how the numbers were read
 POS_SPACES = ("picture", "minimap")
 # How 18v18 ("Lord farming") goes in. One place to change once Timestream's validator lists its own name for it.
@@ -238,6 +242,24 @@ def _find_uid(o: Any, path: str = "", top: bool = True) -> str:
     return ""
 
 
+def check_extras(me: dict) -> None:
+    for f, ks in EXTRA_ME.items():
+        rows = me.get(f)
+        if rows is None:
+            continue
+        if not isinstance(rows, list) or len(rows) > 60:
+            raise ContractError(f"me.{f} must be a list of at most 60 rows")
+        for r in rows:
+            if not isinstance(r, dict) or set(r) != set(ks):
+                raise ContractError(f"me.{f} rows carry exactly " + ", ".join(ks))
+            if "heroId" in ks and not is_hero_id(r["heroId"]):
+                raise ContractError(f"me.{f}: heroId must be a 4-digit hero ID")
+            if "name" in ks and not (r["name"] is None or isinstance(r["name"], str) and 1 <= len(r["name"]) <= 60):
+                raise ContractError(f"me.{f}: name must be 1-60 characters or null")
+            if not _int(r[ks[-1]]) or r[ks[-1]] < 0:
+                raise ContractError(f"me.{f}: {ks[-1]} must be a whole number >= 0")
+
+
 def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds: tuple = KINDS) -> None:
     """Raise ContractError with the same reason Timestream would put in .why.txt.
     `modes` / `kinds` widen only when compat.Profile says Timestream's validator accepts more."""
@@ -289,6 +311,10 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
         raise ContractError("match.durationSec must be a number >= 0")
     if m.get("replayId") is not None and not (isinstance(m["replayId"], str) and m["replayId"].isdigit()):
         raise ContractError("match.replayId must be digits only")
+    bans = m.get("bans")
+    if bans is not None and (not isinstance(bans, list) or len(bans) > 12 or len(set(map(str, bans))) != len(bans)
+                             or any(not is_hero_id(h) for h in bans)):
+        raise ContractError("match.bans must be up to 12 different 4-digit hero IDs")
     me = doc.get("me")
     if not isinstance(me, dict):
         raise ContractError("me is missing")
@@ -302,6 +328,7 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
         v = me.get(k)
         if v is not None and (not _int(v) or (v < 0 and k != "rankPointsDelta")):
             raise ContractError(f"me.{k} must be a whole number >= 0 or null")
+    check_extras(me)
     ab = me.get("abilities")
     if ab is not None:
         if not isinstance(ab, list):
@@ -339,6 +366,8 @@ def validate(doc: Any, now: datetime | None = None, modes: tuple = MODES, kinds:
         for k in ("kills", "deaths", "assists", "damageDealt", "healingGiven", "damageBlocked"):
             if row.get(k) is not None and (not _int(row[k]) or row[k] < 0):
                 raise ContractError(f"lobby[{i}].{k} must be a whole number >= 0 or null")
+        if row.get("award") not in (None, "MVP", "SVP"):
+            raise ContractError(f"lobby[{i}].award must be MVP, SVP or null")
     ev = doc.get("events")
     if ev is not None and not isinstance(ev, list):
         raise ContractError("events must be a list")
@@ -413,7 +442,9 @@ def check_timeline(tl: Any) -> None:
     for r in lob:
         if set(r) - set(LOB_KEYS) or r.get("s") not in (0, 1) or r.get("me") not in (0, 1) or not all(is_hero_id(h) for h in r.get("h", [])):
             bad("lob rows need s, me, h (hero IDs) and known number keys")
-        if any(not _int(r[k]) or r[k] < 0 for k in r if k != "h"):
+        if "aw" in r and r["aw"] not in ("MVP", "SVP"):
+            bad("lob aw is MVP or SVP")
+        if any(not _int(r[k]) or r[k] < 0 for k in r if k not in ("h", "aw")):
             bad("lob numbers must be whole and >= 0")
     if sum(r["me"] for r in lob) > 1:
         bad("lob has more than one row of yours")

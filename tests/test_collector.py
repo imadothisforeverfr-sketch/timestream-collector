@@ -199,7 +199,8 @@ class ManualImportAdapter(unittest.TestCase):
                                                         "heroId": "1036", "kills": 9, "healingReceived": 5000}))
             (imp / "broken.json").write_text("{nope")
             with mock.patch("timestream_collector.cli.REGISTRY", {"manual_import": lambda **_: ManualImport(imp)}):
-                code, out, err = run_cli("--once", "--inbox", str(box))
+                code, out, err = run_cli("--once", "--inbox", str(box), "--state", str(Path(t) / "state"),
+                                         "--config", str(Path(t) / "none.json"))      # never the real state or collector.json
             self.assertEqual(code, 0, err)
             sent = list(box.glob("*.json"))
             self.assertEqual(len(sent), 1)

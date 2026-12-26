@@ -8,10 +8,11 @@ found by its picture."""
 from __future__ import annotations
 
 import difflib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import abilityart
 from .digits import resize
 from .heroart import HeroArt, detail, feed_vs_strips, unit, FEED_H, FEED_W
 from .parse import Word, _lines, norm
@@ -24,7 +25,9 @@ SLOT_Y, SLOT_DY, SLOTS = 48, 39, 5                # rows from the top
 BY_SLACK = 12                                     # the killer's picture is looked for this far to both sides
 SAME_ART = 0.62                                   # one portrait seen twice (the same skin of the same hero)
 DEAD_SEC = 9.0                                    # nobody dies twice within this
+REPLAY_SEC = 20.0                                 # the replay after your death shows rows again this long after them
 GONE_SEC = 3.0
+ROW_SEC = 5.0                                     # a row stays on screen about this long
 
 
 @dataclass
@@ -37,6 +40,8 @@ class Row:
     by_text: str = ""                   # in memory only, to tell players apart
     of_text: str = ""
     mine: str | None = None             # the game's white highlight: "kill" / "death"
+    weak: bool = False                  # found by its colours alone: counts once a second look agrees
+    band: np.ndarray | None = None      # your own rows, and the enemy's kills, when asked for: the strip with the icon, in memory only
 
 
 @dataclass
@@ -49,6 +54,8 @@ class Kill:
     by_conf: float = 0.0
     of_conf: float = 0.0
     seen: int = 1
+    bands: list = field(default_factory=list)   # the last strips of the row (abilityart)
+    tab: bool = False                   # from two looks at the Tab scoreboard: the time is about right, not exact
 
 
 def hue(a: np.ndarray) -> str | None:
@@ -61,16 +68,45 @@ def hue(a: np.ndarray) -> str | None:
     return "enemy" if red > 2 * pur and red > need else "ally" if pur > 2 * red and pur > need else None
 
 
-def _has(a: np.ndarray, team: str | None) -> bool:
+def _has(a: np.ndarray, team: str | None, share: float = 0.04) -> bool:
     """Is there a pill or a name of that team's colour in the patch?"""
     p = a.reshape(-1, a.shape[-1])[:, :3].astype(int)
     b, g, r = p[:, 0], p[:, 1], p[:, 2]
     hit = (r > b + 50) & (r > g + 40) if team == "enemy" else (b > r + 10) & (b > g + 30)
-    return bool(len(p)) and float(hit.mean()) >= 0.04
+    return bool(len(p)) and float(hit.mean()) >= share
 
 
 def white(a: np.ndarray) -> float:
     return float((a[..., :3].min(-1) > 200).mean()) if a.size else 0.0
+
+
+def own_bar(px: np.ndarray, y: float, W: int, s: float) -> str | None:
+    """"kill" / "death" when the slot at y units holds one of your rows: the only ones on a white bar. Windows' OCR often
+    leaves its dark letters out. The bar is white between the victim's name and the weapon, with the scene above and below it."""
+    x0, x1 = int(W - 200 * s), int(W - (NAME_RIGHT + 2) * s)
+    if y - 19 < 0 or int((y + 19) * s) >= px.shape[0]:
+        return None
+    lit = lambda d: white(px[int((y + d) * s):int((y + d) * s) + 1, x0:x1])   # noqa: E731
+    if max(lit(d) for d in range(-12, -6)) < 0.6 or max(lit(d) for d in range(7, 12)) < 0.6 or max(lit(d) for d in (-18, -16, 15, 17)) > 0.25:
+        return None
+    ya, yb = int((y - 9) * s), int((y + 9) * s) + 1
+    of = hue(px[ya:yb, x0:x1])
+    if of is None or not _has(px[ya:yb, int(W - 470 * s):x0], _other(of), 0.01):
+        return None
+    return "kill" if of == "enemy" else "death"
+
+
+def busy(px: np.ndarray) -> bool:
+    """Could there be a kill feed row? Colours only, no reading: cheap enough for the whole match."""
+    H, W = px.shape[:2]
+    s = min(W / 1920, H / 1080)
+    for k in range(SLOTS):
+        y = SLOT_Y + SLOT_DY * k
+        ya, yb = int((y - 9) * s), int((y + 9) * s) + 1
+        of = hue(px[ya:yb, int(W - 150 * s):int(W - (NAME_RIGHT + 2) * s)])
+        if of and _has(px[ya:yb, int(W - 470 * s):int(W - 150 * s)], _other(of)) or own_bar(px, y, W, s):
+            return True
+    return False
 
 
 def _other(team: str | None) -> str | None:
@@ -87,8 +123,9 @@ def _crop(px: np.ndarray, x0: float, cy: float, s: float) -> np.ndarray | None:
     return resize(px[b:d, a:c], CROP_W, CROP_H)
 
 
-def rows(px: np.ndarray, words: list, art: HeroArt | None = None) -> list[Row]:
-    """Kill-feed rows in a frame (BGR pixels), from the OCR words of the top right corner (frame pixels)."""
+def rows(px: np.ndarray, words: list, art: HeroArt | None = None, icons: bool = False) -> list[Row]:
+    """Kill-feed rows in a frame (BGR pixels), from the OCR words of the top right corner (frame pixels).
+    icons: also keep the strip of your own rows and the enemy's kills, to read the ability from."""
     H, W = px.shape[:2]
     s = min(W / 1920, H / 1080)
     ws = [w if isinstance(w, Word) else Word.of(w) for w in words]
@@ -129,15 +166,17 @@ def rows(px: np.ndarray, words: list, art: HeroArt | None = None) -> list[Row]:
                 continue
             ya, yb = int((y - 9) * s), int((y + 9) * s) + 1
             pill = px[ya:yb, int(W - 150 * s):int(W - (NAME_RIGHT + 2) * s)]
-            of = hue(pill)
-            if of is None or not _has(px[ya:yb, int(W - 470 * s):int(W - 150 * s)], _other(of)):
+            of, bar = hue(pill), own_bar(px, y, W, s)
+            if bar:
+                of = "enemy" if bar == "kill" else "ally"
+            elif of is None or not _has(px[ya:yb, int(W - 470 * s):int(W - 150 * s)], _other(of)):
                 continue
             b = _crop(px, W - (NAME_RIGHT + 4) * s, y * s, s)
             if b is None:
                 continue
             hid, conf = art.match_feed(b[:, ::-1], WIN_X, WIN_Y)
-            if hid and conf >= 0.6:
-                mine = None
+            if hid and conf >= 0.6 or bar:
+                mine = bar
                 if white(pill) >= 0.25:
                     mine = "kill" if of == "enemy" else "death"
                 a, xl = None, W - 520 * s
@@ -145,7 +184,10 @@ def rows(px: np.ndarray, words: list, art: HeroArt | None = None) -> list[Row]:
                 hit = art.find_feed(resize(band, 310, CROP_H), WIN_Y) if not mine else None
                 if hit:
                     a = _crop(px, xl + (hit[0] - WIN_X) * s, y * s, s)
-                out.append(Row(y, _other(of), of, a, b[:, ::-1], "", "", mine))
+                out.append(Row(y, _other(of), of, a, b[:, ::-1], "", "", mine, not (hid and conf >= 0.6)))
+    for r in out if icons else ():
+        if r.mine or r.by_team == "enemy":     # your death isn't always on a white bar
+            r.band = abilityart.band(px, r.y, s)
     return sorted(out, key=lambda r: r.y)
 
 
@@ -172,6 +214,8 @@ class KillFeed:
     def feed(self, t: float, rs: list[Row]) -> list[Kill]:
         new = []
         for r in rs:
+            if self._mirrored(t, r):
+                continue
             k = self._known(t, r)
             if k is None:
                 k = Kill(t, t, r)
@@ -181,10 +225,13 @@ class KillFeed:
                 k.last = t
                 k.seen += 1
                 if k.row.by_art is None and r.by_art is not None:
-                    r.mine = r.mine or k.row.mine
+                    r.mine, r.weak = r.mine or k.row.mine, r.weak and k.row.weak
                     k.row = r
                 k.row.mine = k.row.mine or r.mine
+                k.row.weak = k.row.weak and r.weak
             self._heroes(k, r)
+            if r.band is not None:
+                k.bands = [*k.bands, r.band][-abilityart.KEEP:]
         return new
 
     def _heroes(self, k: Kill, r: Row) -> None:
@@ -211,6 +258,13 @@ class KillFeed:
             if alike(k.row.of_text, r.of_text, 0.7) or same_art(k.row.of_art, r.of_art) >= SAME_ART:
                 return k
         return None
+
+    def _mirrored(self, t: float, r: Row) -> bool:
+        """A row whose two names were just there with the teams the other way round: the replay after your death, with its
+        label not up yet or gone already. The same pictures alone say nothing, both teams can have both heroes."""
+        return len(r.by_text) >= 4 and len(r.of_text) >= 4 and any(
+            t - k.last <= REPLAY_SEC and k.row.of_team != r.of_team and len(k.row.by_text) >= 4 and len(k.row.of_text) >= 4
+            and alike(k.row.by_text, r.by_text, 0.8) and alike(k.row.of_text, r.of_text, 0.8) for k in self.kills[-30:])
 
     # ---- at the end of the match: which scoreboard row was it?
     def link(self, board) -> list[tuple[int, int]]:
@@ -248,6 +302,8 @@ class KillFeed:
         counted twice, which shows once both sightings are the same victim moments apart."""
         out: list[tuple[Kill, int, int]] = []
         for k, (a, b) in zip(self.kills, self.link(board) if board else [(-1, -1)] * len(self.kills)):
+            if k.row.weak and k.seen < 2:
+                continue
             twin = next((i for i, (q, x, y) in enumerate(out) if k.t - q.last <= DEAD_SEC and k.t - q.t <= DEAD_SEC + 3
                          and q.row.of_team == k.row.of_team and self._twin(q, x, y, k, a, b)), None)
             if twin is None:
@@ -259,6 +315,7 @@ class KillFeed:
                     setattr(q, f + "_hero", getattr(k, f + "_hero"))
                     setattr(q, f + "_conf", getattr(k, f + "_conf"))
             q.row.mine = q.row.mine or k.row.mine
+            q.bands = (q.bands + k.bands)[-abilityart.KEEP:]
             q.seen += k.seen
             q.last = k.last
             out[twin] = (q, x if x >= 0 else a, y if y >= 0 else b)
@@ -277,4 +334,39 @@ class KillFeed:
         return same_killer and min(q.seen, k.seen) == 1      # one glimpse with nothing to say who died
 
 
-__all__ = ["Row", "Kill", "KillFeed", "rows", "hue"]
+def one_side(kills: list[tuple["Kill", int, int]], board) -> list[tuple["Kill", int, int]]:
+    """The kills (KillFeed.settle) without a row that one look gave to the wrong team: the same victim a second time, on the
+    other side, while the row was still up. The hero being only on the other team, with the same killer, says so by itself;
+    with the hero on both teams, or a killer nobody read, only a side with more deaths than the scoreboard counts does."""
+    if board is None:
+        return kills
+    num = {"ally": 0, "enemy": 1}
+    has = lambda team, hero: any(r.team == num[team] and r.hero_id == hero for r in board.rows)   # noqa: E731
+    gone: set[int] = set()
+
+    def twin(n: int, killer: bool = False) -> bool:
+        k = kills[n][0]
+        return any(i not in gone and q.row.of_team != k.row.of_team and abs(q.t - k.t) <= ROW_SEC and q.of_hero == k.of_hero
+                   and (not killer or q.by_hero == k.by_hero) for i, (q, _a, _b) in enumerate(kills))
+
+    for n, (k, _a, b) in enumerate(kills):
+        if b < 0 and k.of_hero and k.by_hero and has(_other(k.row.of_team), k.of_hero) and not has(k.row.of_team, k.of_hero) and twin(n, True):
+            gone.add(n)
+    for team in num:
+        died = [r.stats.get("deaths") for r in board.rows if r.team == num[team]]
+        if not died or None in died:
+            continue
+        mine = [n for n, (k, _a, _b) in enumerate(kills) if k.row.of_team == team and n not in gone]
+        extra = len(mine) - sum(died)
+        for n in sorted(mine, key=lambda i: (kills[i][2] >= 0, bool(kills[i][0].by_hero))):      # the least known first
+            k, _a, b = kills[n]
+            if extra <= 0:
+                break
+            over = b < 0 or sum(1 for i in mine if i not in gone and kills[i][2] == b) > board.rows[b].stats["deaths"]
+            if k.of_hero and over and twin(n):
+                gone.add(n)
+                extra -= 1
+    return [x for n, x in enumerate(kills) if n not in gone]
+
+
+__all__ = ["Row", "Kill", "KillFeed", "rows", "hue", "one_side"]

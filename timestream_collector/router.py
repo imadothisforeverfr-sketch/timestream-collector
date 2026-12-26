@@ -1,6 +1,6 @@
 """Cascade: external_adapter (API, when on) -> manual_import -> local_cv (screen reading, the fallback).
 
-Every document goes through the same path: duplicate check (ledger) -> compat profile -> contract check ->
+Every document goes through the same path: duplicate check (ledger) -> enrich (opt-in) -> compat profile -> contract check ->
 atomic .tmp -> .json in the inbox. Rejects go to the adapter's own failed() (state\\rejected\\ or imports\\failed\\).
 
 Screen reads wait, when the API is on:
@@ -21,6 +21,7 @@ from typing import Callable
 
 from . import compat, contract, inbox
 from .adapters.external_adapter import FAILING
+from .enrich import Enricher
 from .ledger import Ledger, draft_record
 
 ORDER = ("external_adapter", "manual_import", "local_cv")
@@ -33,6 +34,7 @@ class Router:
         self.adapters = sorted(adapters, key=lambda a: rank.get(a.name, len(ORDER)))
         self.box, self.prof, self.ledger, self.clock = box, prof, ledger, clock
         self.r = (cfg or {}).get("router") or {}
+        self.enricher = Enricher(cfg, Path(state_dir) / "replay_capture" if state_dir else None)
         self.state_dir = Path(state_dir) if state_dir else None
         self.pending: list[tuple[float, object, str, dict]] = []
         self.ext = next((a for a in self.adapters if a.name == "external_adapter"), None)
@@ -49,18 +51,19 @@ class Router:
 
     def send(self, a, tag: str, doc: dict) -> bool:
         dup = self.ledger.seen(doc)
-        if dup:
+        if dup and self.ledger.lacks_code(doc) is None:         # a code for a match sent without one goes through: Timestream adds it
             why = f"already sent ({dup.split(':')[0]}{' ' + dup.split(':')[1] + ' copy' if dup.startswith('same:') else ''})"
             (getattr(a, "skipped", None) or a.failed)(tag, why)
             print(f"[{a.name}] {tag}: not sent, {why}", file=sys.stderr)
             return False
+        doc = self.enricher.apply(a, tag, doc)
         try:
             p = inbox.write(doc, self.box, tag, self.prof)
         except contract.ContractError as ex:
             a.failed(tag, str(ex))
             print(f"[{a.name}] {tag}: not sent, {ex}", file=sys.stderr)
             return False
-        self.ledger.add(doc)
+        self.ledger.add(doc, service=self.enricher.via)
         a.committed(tag)
         print(f"[{a.name}] {tag} -> {p}")
         return True

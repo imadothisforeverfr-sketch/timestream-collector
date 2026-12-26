@@ -16,6 +16,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import contract
+
 SIG_TTL = 3 * 3600
 RECORD_TTL = 14 * 24 * 3600
 TRUST = {"api": 3, "manual": 2, "ocr": 1}
@@ -53,7 +55,9 @@ def record(doc: dict) -> dict:
     return {"source": source_of(doc), "needsReview": bool((doc.get("source") or {}).get("needs_review")),
             "end": end, "hero": (me.get("heroIds") or [None])[0], "result": m.get("result"),
             "kda": [me.get("kills"), me.get("deaths"), me.get("assists")],
-            "matchId": m.get("matchId"), "replayId": m.get("replayId")}
+            "matchId": m.get("matchId"), "replayId": m.get("replayId"), "dur": m.get("durationSec"),
+            "map": m.get("map"), "mode": m.get("mode"), "modeName": m.get("modeName"),
+            **({"added": added} if (added := [k for k in contract.EXTRA_ME if me.get(k)]) else {})}
 
 
 def same_match(a: dict, b: dict, window: float = 900.0) -> bool:
@@ -109,11 +113,32 @@ class Ledger:
         return next((r for r in reversed(self.records)
                      if r.get("source") != other_than and same_match(rec, r, self.window)), None)
 
-    def add(self, doc: dict, now: float | None = None) -> None:
+    def lacks_code(self, doc: dict) -> dict | None:
+        """The match this document only adds the replay code to: sent before without one."""
+        code, mid = (doc.get("match") or {}).get("replayId"), (doc.get("match") or {}).get("matchId")
+        if not code or f"replay:{code}" in self.data:
+            return None
+        rec = record(doc)
+        return next((r for r in reversed(self.records) if not r.get("replayId") and (
+            r.get("matchId") == mid if mid and r.get("matchId") else r.get("end") == rec["end"] and r.get("kda") == rec["kda"])), None)
+
+    def for_code(self, code: str, kda: list, result: str | None = None, dur: float | None = None) -> dict | None:
+        """The one sent match with this line and no replay code yet; None when there is none, or more than one it could be."""
+        if f"replay:{code}" in self.data or None in kda or len(kda) != 3:
+            return None
+        hit = [r for r in self.records if not r.get("replayId") and r.get("end") and r.get("hero") and r.get("kda") == list(kda)
+               and not (result and r.get("result") and r["result"] != result) and not (dur and r.get("dur") and abs(r["dur"] - dur) > 5)]
+        return hit[0] if len({(r.get("matchId"), r["end"]) for r in hit}) == 1 else None
+
+    def add(self, doc: dict, now: float | None = None, service: list | None = None) -> None:
         now = now or time.time()
+        old = self.lacks_code(doc)
         for k, _ in keys(doc):
             self.data[k] = now
-        self.records.append({**record(doc), "at": now})
+        if old is not None:
+            old["replayId"] = doc["match"]["replayId"]
+        else:
+            self.records.append({**record(doc), "at": now, **({"service": list(service)} if service else {})})
         self.data = {k: t for k, t in self.data.items() if not k.startswith("sig:") or now - t < SIG_TTL}
         self.records = [r for r in self.records if now - r.get("at", now) < RECORD_TTL]
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -32,7 +32,9 @@ class FightFeed(unittest.TestCase):
         self.now = 100.6
         self.assertEqual(self.a.next_delay(), lc.FEED_SEC)
         self.assertEqual(list(self.a.poll()), [])
-        self.assertEqual(len(self.grabs), 1)
+        self.assertEqual(len(self.grabs), 2)
+        self.assertLess(self.grabs[1][2] * self.grabs[1][3], 2560 * 1440 * 0.01)      # the word that says whose view it is
+        self.assertEqual(self.grabs[1][:2], (50 + 200, 60 + 80))
         left, top, w, h = self.grabs[0]
         self.assertEqual((left + w, top), (50 + 2560, 60))            # the window's top right corner, not the whole screen
         self.assertLess(w * h, 2560 * 1440 * 0.1)

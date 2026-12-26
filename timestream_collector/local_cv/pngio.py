@@ -32,7 +32,7 @@ def _paeth(a, b, c):
     return a if pa <= pb and pa <= pc else b if pb <= pc else c
 
 
-def decode(data: bytes) -> Frame:
+def decode(data: bytes, alpha: bool = False) -> Frame:
     if not data.startswith(SIG):
         raise PngError("not a PNG file")
     idat, plte = [], b""
@@ -79,7 +79,7 @@ def decode(data: bytes) -> Frame:
             row[0::4], row[1::4], row[2::4] = rgb[2::3], rgb[1::3], rgb[0::3]
         else:
             row[0::4] = row[1::4] = row[2::4] = line[0::bpp]
-        row[3::4] = b"\xff" * w
+        row[3::4] = line[3::4] if ctype == 6 and alpha else b"\xff" * w
         prev = line
     return Frame(bytes(out), w, h)
 
